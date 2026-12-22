@@ -42,8 +42,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     controller = ChargeController(hass, entry)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = controller
 
-    await controller.async_setup()
+    # Prima le piattaforme, poi il controller: le entita' ripristinano soglie e
+    # gestione accesa/spenta, e solo dopo si decide. Al contrario, ricaricando la
+    # voce a HA avviato la prima riconciliazione vedeva ogni tablet «gestito» e
+    # con le soglie di configurazione: comandi e sonde anche ai tablet esclusi.
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await controller.async_setup()
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     return True

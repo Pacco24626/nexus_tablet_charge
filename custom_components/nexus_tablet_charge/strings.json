@@ -27,10 +27,26 @@
           "critical": "Soglia critica",
           "stale_hours": "Ore senza dati prima del fail-safe"
         }
+      },
+      "sonda": {
+        "title": "Sonda batteria",
+        "description": "Su iPad a schermo spento la companion app non manda il livello per ore. La sonda e' una notifica muta che accende lo schermo di un iPad in Accesso Guidato: al risveglio l'app rimanda la batteria. Parte quando il dato e' troppo vecchio, prima del fail-safe, e a caricatore acceso quando il dato ha piu' dei minuti indicati, cosi' sopra la soglia di stop la presa si stacca. Mai nella fascia notturna: li' un dato che invecchia di notte non fa scattare il fail-safe, e decide la prima sonda del mattino. Un sensore non disponibile, o un dato gia' vecchio la sera, lo fanno scattare come sempre.",
+        "data": {
+          "probe": "Sonda attiva",
+          "probe_interval": "Minuti fra due sonde",
+          "night_start": "Inizio della notte",
+          "night_end": "Fine della notte"
+        },
+        "data_description": {
+          "probe": "Spenta, l'integrazione aspetta i dati che il tablet manda da solo, come prima della 1.2.0.",
+          "probe_interval": "Anche anzianita' del dato oltre la quale, a caricatore acceso, parte una sonda.",
+          "night_start": "Dalle ore indicate niente sonde, fino alla fine della notte. Due orari uguali: nessuna fascia notturna. Al massimo 12 ore."
+        }
       }
     },
     "error": {
-      "soglie_incrociate": "La soglia di stop deve essere piu' alta della soglia di ricarica."
+      "soglie_incrociate": "La soglia di stop deve essere piu' alta della soglia di ricarica.",
+      "notte_troppo_lunga": "La fascia notturna puo' durare al massimo 12 ore."
     },
     "abort": {
       "already_configured": "Esiste gia' un gruppo con questo nome."
@@ -42,7 +58,8 @@
         "title": "Configurazione gruppo",
         "menu_options": {
           "tablets": "Tablet",
-          "sicurezza": "Protezioni"
+          "sicurezza": "Protezioni",
+          "sonda": "Sonda batteria"
         }
       },
       "tablet": {
@@ -63,10 +80,26 @@
           "critical": "Soglia critica",
           "stale_hours": "Ore senza dati prima del fail-safe"
         }
+      },
+      "sonda": {
+        "title": "Sonda batteria",
+        "description": "Su iPad a schermo spento la companion app non manda il livello per ore. La sonda e' una notifica muta che accende lo schermo di un iPad in Accesso Guidato: al risveglio l'app rimanda la batteria. Parte quando il dato e' troppo vecchio, prima del fail-safe, e a caricatore acceso quando il dato ha piu' dei minuti indicati, cosi' sopra la soglia di stop la presa si stacca. Mai nella fascia notturna: li' un dato che invecchia di notte non fa scattare il fail-safe, e decide la prima sonda del mattino. Un sensore non disponibile, o un dato gia' vecchio la sera, lo fanno scattare come sempre.",
+        "data": {
+          "probe": "Sonda attiva",
+          "probe_interval": "Minuti fra due sonde",
+          "night_start": "Inizio della notte",
+          "night_end": "Fine della notte"
+        },
+        "data_description": {
+          "probe": "Spenta, l'integrazione aspetta i dati che il tablet manda da solo, come prima della 1.2.0.",
+          "probe_interval": "Anche anzianita' del dato oltre la quale, a caricatore acceso, parte una sonda.",
+          "night_start": "Dalle ore indicate niente sonde, fino alla fine della notte. Due orari uguali: nessuna fascia notturna. Al massimo 12 ore."
+        }
       }
     },
     "error": {
-      "soglie_incrociate": "La soglia di stop deve essere piu' alta della soglia di ricarica."
+      "soglie_incrociate": "La soglia di stop deve essere piu' alta della soglia di ricarica.",
+      "notte_troppo_lunga": "La fascia notturna puo' durare al massimo 12 ore."
     }
   },
   "entity": {

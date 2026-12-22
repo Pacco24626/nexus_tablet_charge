@@ -7,6 +7,7 @@ entity_id, e un tablet aggiunto dall'integrazione compare da solo.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
@@ -29,6 +30,10 @@ from .const import (
 )
 from .controller import ChargeController, Tablet
 from .entity import TabletEntity
+
+
+def _iso(istante: datetime | None) -> str | None:
+    return istante.isoformat() if istante is not None else None
 
 
 async def async_setup_entry(
@@ -69,6 +74,11 @@ class TabletStatusSensor(TabletEntity, SensorEntity):
             "max_level": tablet.max_level,
             "forced": tablet.force,
             "stale": tablet.stale,
+            # Diagnostica della sonda: dalla cronologia si legge se gli iPad
+            # rispondono. L'istante dell'ultimo dato no: cambierebbe a ogni
+            # invio della companion e riempirebbe il database.
+            "last_probe": _iso(tablet.last_probe),
+            "probe_answered": tablet.probe_answered,
         }
 
 
@@ -128,4 +138,5 @@ class GroupStatusSensor(TabletEntity, SensorEntity):
             "tablets": tablets,
             "critical": controller.critical,
             "stale_hours": controller.stale_hours,
+            "probe": controller.probe,
         }

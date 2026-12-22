@@ -1,7 +1,8 @@
-"""Config flow: gruppo, tablet in numero libero, parametri di sicurezza."""
+"""Config flow: gruppo, tablet in numero libero, parametri di sicurezza e sonda."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import voluptuous as vol
@@ -21,6 +22,10 @@ from .const import (
     CONF_CRITICAL,
     CONF_MAX_LEVEL,
     CONF_MIN_LEVEL,
+    CONF_NIGHT_END,
+    CONF_NIGHT_START,
+    CONF_PROBE,
+    CONF_PROBE_INTERVAL,
     CONF_STALE_HOURS,
     CONF_TABLET_ID,
     CONF_TABLET_NAME,
@@ -28,9 +33,17 @@ from .const import (
     DEFAULT_CRITICAL,
     DEFAULT_MAX_LEVEL,
     DEFAULT_MIN_LEVEL,
+    DEFAULT_NIGHT_END,
+    DEFAULT_NIGHT_START,
+    DEFAULT_PROBE,
+    DEFAULT_PROBE_INTERVAL,
     DEFAULT_STALE_HOURS,
     DOMAIN,
+    NIGHT_MAX_HOURS,
+    PROBE_INTERVAL_MAX,
+    PROBE_INTERVAL_MIN,
 )
+from .controller import durata_notte
 
 
 def _percentuale(minimo: int, massimo: int) -> selector.NumberSelector:
@@ -82,6 +95,48 @@ def _sicurezza_schema(defaults: dict[str, Any]) -> vol.Schema:
             ),
         }
     )
+
+
+def _sonda_schema(defaults: dict[str, Any]) -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_PROBE, default=defaults.get(CONF_PROBE, DEFAULT_PROBE)
+            ): selector.BooleanSelector(),
+            vol.Required(
+                CONF_PROBE_INTERVAL,
+                default=defaults.get(CONF_PROBE_INTERVAL, DEFAULT_PROBE_INTERVAL),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=PROBE_INTERVAL_MIN, max=PROBE_INTERVAL_MAX, step=5,
+                    unit_of_measurement="min", mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_NIGHT_START, default=defaults.get(CONF_NIGHT_START, DEFAULT_NIGHT_START)
+            ): selector.TimeSelector(),
+            vol.Required(
+                CONF_NIGHT_END, default=defaults.get(CONF_NIGHT_END, DEFAULT_NIGHT_END)
+            ): selector.TimeSelector(),
+        }
+    )
+
+
+def _sonda_dati(user_input: dict[str, Any]) -> dict[str, Any]:
+    return {
+        CONF_PROBE: bool(user_input[CONF_PROBE]),
+        CONF_PROBE_INTERVAL: int(user_input[CONF_PROBE_INTERVAL]),
+        CONF_NIGHT_START: str(user_input[CONF_NIGHT_START]),
+        CONF_NIGHT_END: str(user_input[CONF_NIGHT_END]),
+    }
+
+
+def _valida_notte(user_input: dict[str, Any]) -> dict[str, str]:
+    """Di notte un dato vecchio non fa scattare il fail-safe: la fascia ha un limite."""
+    durata = durata_notte(user_input[CONF_NIGHT_START], user_input[CONF_NIGHT_END])
+    if durata > timedelta(hours=NIGHT_MAX_HOURS):
+        return {CONF_NIGHT_END: "notte_troppo_lunga"}
+    return {}
 
 
 def _valida_soglie(user_input: dict[str, Any]) -> dict[str, str]:
@@ -147,11 +202,25 @@ class NexusTabletChargeConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._data[CONF_CRITICAL] = float(user_input[CONF_CRITICAL])
             self._data[CONF_STALE_HOURS] = int(user_input[CONF_STALE_HOURS])
-            self._data[CONF_TABLETS] = self._tablets
-            return self.async_create_entry(title=self._data["name"], data=self._data)
+            return await self.async_step_sonda()
 
         return self.async_show_form(
             step_id="sicurezza", data_schema=_sicurezza_schema({})
+        )
+
+    async def async_step_sonda(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = _valida_notte(user_input)
+            if not errors:
+                self._data.update(_sonda_dati(user_input))
+                self._data[CONF_TABLETS] = self._tablets
+                return self.async_create_entry(title=self._data["name"], data=self._data)
+
+        return self.async_show_form(
+            step_id="sonda", data_schema=_sonda_schema(user_input or {}), errors=errors
         )
 
     @staticmethod
@@ -171,7 +240,9 @@ class NexusTabletChargeOptionsFlow(OptionsFlow):
         return {**self.config_entry.data, **self.config_entry.options}
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["tablets", "sicurezza"])
+        return self.async_show_menu(
+            step_id="init", menu_options=["tablets", "sicurezza", "sonda"]
+        )
 
     async def async_step_tablets(
         self, user_input: dict[str, Any] | None = None
@@ -228,6 +299,21 @@ class NexusTabletChargeOptionsFlow(OptionsFlow):
 
         return self.async_show_form(
             step_id="sicurezza", data_schema=_sicurezza_schema(self._current)
+        )
+
+    async def async_step_sonda(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = _valida_notte(user_input)
+            if not errors:
+                return self._save(_sonda_dati(user_input))
+
+        return self.async_show_form(
+            step_id="sonda",
+            data_schema=_sonda_schema({**self._current, **(user_input or {})}),
+            errors=errors,
         )
 
     def _save(self, changes: dict[str, Any]) -> ConfigFlowResult:

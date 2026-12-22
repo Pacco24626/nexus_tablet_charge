@@ -28,6 +28,11 @@ CONF_ADD_ANOTHER = "add_another"
 CONF_CRITICAL = "critical"
 CONF_STALE_HOURS = "stale_hours"
 
+CONF_PROBE = "probe"
+CONF_PROBE_INTERVAL = "probe_interval"
+CONF_NIGHT_START = "night_start"
+CONF_NIGHT_END = "night_end"
+
 # --- Stati per tablet ---------------------------------------------------------
 STATUS_CHARGING = "charging"
 STATUS_DISCHARGING = "discharging"
@@ -73,6 +78,45 @@ DEFAULT_MIN_LEVEL = 40
 DEFAULT_MAX_LEVEL = 80
 DEFAULT_CRITICAL = 15
 DEFAULT_STALE_HOURS = 3
+
+# --- Sonda batteria -----------------------------------------------------------
+# A schermo spento iOS sospende la companion app e il livello resta fermo per
+# ore. Una notifica visibile accende lo schermo di un iPad in Accesso Guidato
+# e porta l'app in primo piano: al risveglio l'app rimanda i sensori (e la
+# posizione, con la batteria fra gli attributi del device_tracker). La sonda e'
+# quella notifica, muta, mandata solo quando serve un dato fresco.
+DEFAULT_PROBE = True
+# Minuti fra due sonde, e anzianita' del dato oltre la quale a caricatore
+# acceso se ne manda una. Meno di mezz'ora accenderebbe lo schermo troppo
+# spesso.
+DEFAULT_PROBE_INTERVAL = 60
+PROBE_INTERVAL_MIN = 30
+PROBE_INTERVAL_MAX = 240
+# Niente sonde di notte: lo schermo che si accende in casa al buio disturba.
+DEFAULT_NIGHT_START = "22:00:00"
+DEFAULT_NIGHT_END = "07:00:00"
+# Di notte un dato vecchio non fa scattare il fail-safe: una fascia lunga quasi
+# un giorno (orari scambiati, 00:01-00:00) lo toglierebbe quasi sempre.
+NIGHT_MAX_HOURS = 12
+# ...e vale solo per un tablet che ha mandato il livello poco prima della notte:
+# al piu' tre ore prima (o meno, con ore del fail-safe piu' corte). Con ore del
+# fail-safe lunghe, altrimenti, «fresco a inizio notte» vorrebbe dire anche un
+# dato di quasi un giorno.
+NIGHT_FRESH_HOURS = 3
+# Secondi di attesa della risposta. Al risveglio i sensori partono subito, la
+# posizione puo' metterci fino a 30 s (timeout del fix nell'app) piu' la rete,
+# e il servizio notify puo' ripiegare dal push locale al cloud dopo 10 s.
+PROBE_WAIT = 60
+# Tag fisso: una sonda nuova sostituisce la precedente, e una cancellazione
+# che non arriva lascia al massimo una notifica nel Centro Notifiche.
+PROBE_TAG = "nexus_tablet_charge_probe"
+PROBE_CHANNEL = "nexus_tablet_charge_probe"
+PROBE_TITLE = "Nexus Tablet Charge"
+PROBE_MESSAGE = "Controllo batteria"
+# Attributo del device_tracker della companion. La 2027.1 lo toglie dal
+# tracker di mobile_app: da li' in poi il livello arriva solo dal sensore, che
+# l'app rimanda comunque a ogni risveglio.
+ATTR_TRACKER_BATTERY = "battery_level"
 
 # --- Scheda Lovelace ----------------------------------------------------------
 # Servita dall'integrazione: nessuna risorsa da aggiungere a mano.

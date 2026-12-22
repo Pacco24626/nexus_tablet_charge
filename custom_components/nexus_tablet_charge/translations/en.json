@@ -27,10 +27,26 @@
           "critical": "Critical level",
           "stale_hours": "Hours without data before fail-safe"
         }
+      },
+      "sonda": {
+        "title": "Battery probe",
+        "description": "On an iPad with the screen off the companion app does not send the level for hours. The probe is a silent notification that wakes the screen of an iPad in Guided Access: on wake the app sends the battery again. It runs when the reading is too old, before the fail-safe, and while the charger is on when the reading is older than the given minutes, so above the stop threshold the outlet turns off. Never during the night window: there a reading that gets old during the night does not trigger the fail-safe, and the first morning probe decides. An unavailable sensor, or a reading already old in the evening, triggers it as always.",
+        "data": {
+          "probe": "Probe enabled",
+          "probe_interval": "Minutes between probes",
+          "night_start": "Night starts",
+          "night_end": "Night ends"
+        },
+        "data_description": {
+          "probe": "Off, the integration waits for the readings the tablet sends on its own, as before 1.2.0.",
+          "probe_interval": "Also the age of the reading beyond which, with the charger on, a probe is sent.",
+          "night_start": "No probes from this time until the night ends. Two equal times: no night window. At most 12 hours."
+        }
       }
     },
     "error": {
-      "soglie_incrociate": "The stop threshold must be higher than the charge threshold."
+      "soglie_incrociate": "The stop threshold must be higher than the charge threshold.",
+      "notte_troppo_lunga": "The night window can last at most 12 hours."
     },
     "abort": {
       "already_configured": "A group with this name already exists."
@@ -42,7 +58,8 @@
         "title": "Group configuration",
         "menu_options": {
           "tablets": "Tablets",
-          "sicurezza": "Safeguards"
+          "sicurezza": "Safeguards",
+          "sonda": "Battery probe"
         }
       },
       "tablet": {
@@ -63,10 +80,26 @@
           "critical": "Critical level",
           "stale_hours": "Hours without data before fail-safe"
         }
+      },
+      "sonda": {
+        "title": "Battery probe",
+        "description": "On an iPad with the screen off the companion app does not send the level for hours. The probe is a silent notification that wakes the screen of an iPad in Guided Access: on wake the app sends the battery again. It runs when the reading is too old, before the fail-safe, and while the charger is on when the reading is older than the given minutes, so above the stop threshold the outlet turns off. Never during the night window: there a reading that gets old during the night does not trigger the fail-safe, and the first morning probe decides. An unavailable sensor, or a reading already old in the evening, triggers it as always.",
+        "data": {
+          "probe": "Probe enabled",
+          "probe_interval": "Minutes between probes",
+          "night_start": "Night starts",
+          "night_end": "Night ends"
+        },
+        "data_description": {
+          "probe": "Off, the integration waits for the readings the tablet sends on its own, as before 1.2.0.",
+          "probe_interval": "Also the age of the reading beyond which, with the charger on, a probe is sent.",
+          "night_start": "No probes from this time until the night ends. Two equal times: no night window. At most 12 hours."
+        }
       }
     },
     "error": {
-      "soglie_incrociate": "The stop threshold must be higher than the charge threshold."
+      "soglie_incrociate": "The stop threshold must be higher than the charge threshold.",
+      "notte_troppo_lunga": "The night window can last at most 12 hours."
     }
   },
   "entity": {

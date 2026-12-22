@@ -21,6 +21,8 @@ collegato il caricabatterie.
 - **Companion app di Home Assistant** installata sul tablet, con i sensori di
   batteria abilitati in *Impostazioni app → Sensori*. È l'unica fonte del livello
   di carica: senza, l'integrazione non ha nulla da leggere.
+- Per la **sonda batteria** (dalla 1.2.0): notifiche della companion app permesse sul
+  tablet e, su iPad, **Accesso Guidato** attivo. Vedi [La sonda batteria](#la-sonda-batteria).
 - Un'uscita comandabile (`switch` o `light`) che alimenta il caricatore.
 - Home Assistant 2024.12 o superiore.
 
@@ -41,6 +43,7 @@ collegato il caricabatterie.
 2. **Tablet** — nome, sensore batteria, uscita del caricatore, soglie. La spunta
    *"Aggiungi un altro tablet"* ricicla lo step: nessun limite al numero di tablet.
 3. **Protezioni** — soglia critica e ore di silenzio prima del fail-safe.
+4. **Sonda batteria** — accesa di default: minuti fra due sonde e fascia notturna.
 
 Tutto rimodificabile da **Configura** senza reinstallare.
 
@@ -76,6 +79,10 @@ spento non sapendo a che punto è la batteria, perché il tablet si scarica, muo
 il pannello a muro resta nero finché qualcuno non se ne accorge. La notifica viene
 ritirata da sola quando il sensore torna a parlare.
 
+Dalla 1.2.0, prima di accendere si chiede il dato al tablet con la
+[sonda batteria](#la-sonda-batteria): il fail-safe scatta solo se non risponde. Di notte,
+con la sonda accesa, un dato che invecchia di notte non lo fa scattare (vedi sotto).
+
 ## Tarare `stale_hours` sul campo
 
 Su iOS il sistema sospende le app in background: quando lo schermo del tablet è
@@ -87,6 +94,73 @@ Sul tablet servono **Aggiornamento app in background** attivo e permesso di
 posizione **"Sempre"**. Poi tieni d'occhio per un giorno la cronologia del sensore
 di batteria: se vedi buchi da quattro o cinque ore, alza `stale_hours` di
 conseguenza. Il parametro esiste per questo.
+
+Con la sonda accesa il problema si riduce: a dato vecchio si sveglia il tablet invece
+di accendere subito il caricatore. `stale_hours` resta la soglia oltre la quale si
+chiede, e quella del fail-safe quando la sonda non ha risposta.
+
+## La sonda batteria
+
+A schermo spento iOS sospende la companion app, e il livello di batteria può restare
+fermo per ore. Due cose vanno storte: il fail-safe scatta su un dato solo vecchio, e a
+caricatore acceso nessuno vede la batteria passare la soglia di stop, così la presa
+resta alimentata.
+
+La sonda è una notifica **muta** mandata alla companion app del tablet. Su un iPad in
+Accesso Guidato accende lo schermo e porta l'app in primo piano: l'app rimanda subito i
+sensori, batteria compresa. Appena arriva la risposta, o dopo un minuto senza, la notifica
+viene tolta.
+
+Quando parte:
+
+- **Prima del fail-safe.** Se il dato è più vecchio delle ore configurate, o il sensore
+  non è disponibile, si chiede prima di accendere. Se la risposta arriva entro un minuto,
+  si decide sul livello vero.
+- **A caricatore acceso.** Se il dato ha più dei minuti configurati (60 di default),
+  parte una sonda: sopra la soglia di stop la presa si stacca.
+- **Mai nella fascia notturna** (22–7 di default, al massimo 12 ore). Se il tablet ha
+  mandato il livello poco prima della notte (al più 3 ore prima), che il dato invecchi
+  vuol dire solo che dorme: niente fail-safe, per un dato vecchio il caricatore non si
+  spegne, e decide la prima sonda del mattino. «Carica ora», la soglia di ricarica e il
+  livello critico valgono anche di notte, sull'ultimo livello noto. Il fail-safe scatta
+  come sempre se il sensore non è disponibile, se il dato era già vecchio la sera, se è
+  il valore rimesso da Home Assistant al riavvio o se la sonda non si può mandare. I dati
+  che il tablet manda da solo contano anche di notte.
+
+Dopo una sonda senza risposta la prossima aspetta l'intervallo configurato: niente
+raffiche, e nel frattempo vale il fail-safe. Se invece dopo l'ultima sonda il tablet ha
+mandato un dato, quando quel dato torna vecchio si chiede subito.
+
+Si spegne da **Configura → Sonda batteria**. Spenta, l'integrazione aspetta i dati che il
+tablet manda da solo, come prima della 1.2.0.
+
+**Da dove legge il livello.** Dal sensore di batteria scelto, come sempre. Come risposta a
+una sonda vale anche l'attributo `battery_level` del `device_tracker` della stessa
+companion app, se arriva entro il minuto: al risveglio l'app manda anche la posizione, con
+la batteria letta in quel momento. Fuori da quel minuto il tracker non conta, perché dopo
+un riavvio di Home Assistant porta una batteria vecchia con l'orario di adesso. E non
+sostituisce il sensore: con il sensore non disponibile vale il fail-safe, come nella 1.1.2. Da Home
+Assistant 2027.1 il tracker non porta più la batteria: resta il sensore, che l'app rimanda
+comunque a ogni risveglio.
+
+**Cosa guardare.** Negli attributi di `sensor.<tablet>_stato`: `last_probe` è l'ultima
+sonda, `probe_answered` vale `true` se il tablet ha risposto e `false` se non ha risposto
+entro un minuto. Se la sonda non si può mandare (sensore che non è della companion app,
+servizio di notifica assente, due dispositivi con lo stesso nome nell'app) lo dice una
+riga nel registro, e resta il fail-safe, anche di notte.
+
+**Limiti.**
+
+- Serve l'**Accesso Guidato**. A iPad bloccato la notifica accende la schermata di blocco
+  ma l'app resta sospesa, e non risponde. Lo stesso dopo un riavvio dell'iPad, finché
+  qualcuno non rimette l'Accesso Guidato: nel frattempo vale il fail-safe.
+- Le sonde contano nel limite giornaliero delle notifiche push della companion app (500
+  al giorno per dispositivo), insieme a tutte le altre mandate allo stesso tablet. Con
+  60 minuti e la notte di default sono al più una quindicina al giorno.
+- Dopo un riavvio di Home Assistant i sensori ripristinati portano l'orario del riavvio e
+  sembrano freschi: la prima sonda può arrivare fino a un intervallo più tardi, e il
+  fail-safe, come nella 1.1.2, fino alle ore configurate. Per la regola della notte quei
+  valori non contano.
 
 ## Scheda dedicata
 
