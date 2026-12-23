@@ -9,7 +9,7 @@
  * configurazione della dashboard.
  */
 
-const CARD_VERSION = "1.0.2";
+const CARD_VERSION = "1.0.3";
 
 console.info(
   `%c NEXUS-TABLET-CHARGE-CARD %c ${CARD_VERSION} `,
@@ -23,13 +23,16 @@ const STATO_TESTO = {
   critical: "carica d'emergenza",
   forced: "carica forzata",
   failsafe: "fail-safe",
+  failsafe_pause: "fail-safe, in pausa",
   disabled: "non gestito",
 };
 
 /** Classe CSS del testo di stato: solo i casi anomali si colorano. */
 function classeStato(stato) {
   if (stato === "charging" || stato === "forced") return "attivo";
-  if (stato === "critical" || stato === "failsafe") return "allarme";
+  if (stato === "critical" || stato === "failsafe" || stato === "failsafe_pause") {
+    return "allarme";
+  }
   if (stato === "disabled") return "spento";
   return "";
 }

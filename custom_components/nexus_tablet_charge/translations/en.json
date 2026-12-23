@@ -22,10 +22,14 @@
       },
       "sicurezza": {
         "title": "Safeguards",
-        "description": "Below the critical level the charger runs regardless. If the sensor reports nothing for the given hours the charger is switched on: without a trustworthy reading, leaving it off means ending up with a flat tablet and a black screen.",
+        "description": "Below the critical level the charger runs regardless. If the sensor reports nothing for the given hours without data, fail-safe kicks in and the charger is switched on: without a trustworthy reading, leaving it off means ending up with a flat tablet and a black screen. But not forever: it stays on for at most the given charging hours, then switches off and comes back on for the same hours every 24, until a reading arrives.",
         "data": {
           "critical": "Critical level",
-          "stale_hours": "Hours without data before fail-safe"
+          "stale_hours": "Hours without data before fail-safe",
+          "failsafe_hours": "Fail-safe charging hours every 24 hours"
+        },
+        "data_description": {
+          "failsafe_hours": "An iPad without data is usually asleep with the screen off and uses little power. A tablet with the screen always on (for example Android in kiosk mode, or with the app disconnected) uses much more: raise the hours. 24 = always on, as up to 1.1.2."
         }
       },
       "sonda": {
@@ -76,9 +80,14 @@
       },
       "sicurezza": {
         "title": "Safeguards",
+        "description": "Below the critical level the charger runs regardless. If the sensor reports nothing for the given hours without data, fail-safe kicks in and the charger is switched on: without a trustworthy reading, leaving it off means ending up with a flat tablet and a black screen. But not forever: it stays on for at most the given charging hours, then switches off and comes back on for the same hours every 24, until a reading arrives.",
         "data": {
           "critical": "Critical level",
-          "stale_hours": "Hours without data before fail-safe"
+          "stale_hours": "Hours without data before fail-safe",
+          "failsafe_hours": "Fail-safe charging hours every 24 hours"
+        },
+        "data_description": {
+          "failsafe_hours": "An iPad without data is usually asleep with the screen off and uses little power. A tablet with the screen always on (for example Android in kiosk mode, or with the app disconnected) uses much more: raise the hours. 24 = always on, as up to 1.1.2."
         }
       },
       "sonda": {
@@ -111,6 +120,7 @@
           "critical": "Emergency charge",
           "forced": "Forced charge",
           "failsafe": "Fail-safe",
+          "failsafe_pause": "Fail-safe, paused",
           "disabled": "Not managed"
         }
       },

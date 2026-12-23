@@ -27,6 +27,7 @@ CONF_ADD_ANOTHER = "add_another"
 
 CONF_CRITICAL = "critical"
 CONF_STALE_HOURS = "stale_hours"
+CONF_FAILSAFE_HOURS = "failsafe_hours"
 
 CONF_PROBE = "probe"
 CONF_PROBE_INTERVAL = "probe_interval"
@@ -39,6 +40,8 @@ STATUS_DISCHARGING = "discharging"
 STATUS_CRITICAL = "critical"
 STATUS_FORCED = "forced"
 STATUS_FAILSAFE = "failsafe"
+# Fail-safe con il caricatore spento: le ore di carica di questo giro sono finite.
+STATUS_FAILSAFE_PAUSE = "failsafe_pause"
 STATUS_DISABLED = "disabled"
 STATUS_OPTIONS = [
     STATUS_CHARGING,
@@ -46,6 +49,7 @@ STATUS_OPTIONS = [
     STATUS_CRITICAL,
     STATUS_FORCED,
     STATUS_FAILSAFE,
+    STATUS_FAILSAFE_PAUSE,
     STATUS_DISABLED,
 ]
 
@@ -78,6 +82,21 @@ DEFAULT_MIN_LEVEL = 40
 DEFAULT_MAX_LEVEL = 80
 DEFAULT_CRITICAL = 15
 DEFAULT_STALE_HOURS = 3
+
+# --- Tempo massimo del fail-safe ----------------------------------------------
+# Senza un dato il caricatore si accende, ma non per sempre: al massimo
+# DEFAULT_FAILSAFE_HOURS ore ogni FAILSAFE_CYCLE_HOURS, contate dall'inizio del
+# fail-safe. Un tablet resta senza dati soprattutto quando dorme a schermo
+# spento, e allora consuma poco (un iPad addormentato perde qualche punto al
+# giorno): due ore di carica al giorno bastano, e la presa non resta accesa per
+# giorni. 24 ore = sempre acceso, come fino alla 1.1.2.
+DEFAULT_FAILSAFE_HOURS = 2
+FAILSAFE_HOURS_MIN = 1
+FAILSAFE_HOURS_MAX = 24
+FAILSAFE_CYCLE_HOURS = 24
+# Dove si salva l'inizio del fail-safe: senza, ogni riavvio di HA o ricarica
+# della voce regalerebbe altre ore di carica.
+STORAGE_VERSION = 1
 
 # --- Sonda batteria -----------------------------------------------------------
 # A schermo spento iOS sospende la companion app e il livello resta fermo per

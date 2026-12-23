@@ -25,6 +25,8 @@ from .const import (
     KEY_MAX,
     KEY_MIN,
     KEY_STATUS,
+    STATUS_FAILSAFE,
+    STATUS_FAILSAFE_PAUSE,
     STATUS_OPTIONS,
     tablet_key,
 )
@@ -79,6 +81,16 @@ class TabletStatusSensor(TabletEntity, SensorEntity):
             # invio della companion e riempirebbe il database.
             "last_probe": _iso(tablet.last_probe),
             "probe_answered": tablet.probe_answered,
+            # Fail-safe: inizio del conteggio delle ore di carica, e in pausa
+            # quando si riaccende. Solo a fail-safe dichiarato: durante l'attesa
+            # di una sonda il conteggio e' gia' partito, ma la risposta puo'
+            # ancora annullarlo.
+            "failsafe_since": (
+                _iso(tablet.failsafe_since)
+                if tablet.status in (STATUS_FAILSAFE, STATUS_FAILSAFE_PAUSE)
+                else None
+            ),
+            "failsafe_next_charge": _iso(self.controller.prossima_carica_failsafe(tablet)),
         }
 
 
@@ -138,5 +150,6 @@ class GroupStatusSensor(TabletEntity, SensorEntity):
             "tablets": tablets,
             "critical": controller.critical,
             "stale_hours": controller.stale_hours,
+            "failsafe_hours": controller.failsafe_hours,
             "probe": controller.probe,
         }

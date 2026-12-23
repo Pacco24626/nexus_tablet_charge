@@ -26,6 +26,7 @@ from homeassistant.helpers.event import (
     async_track_time_interval,
 )
 from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
@@ -34,6 +35,7 @@ from .const import (
     CONF_BATTERY_ENTITY,
     CONF_CHARGER_ENTITY,
     CONF_CRITICAL,
+    CONF_FAILSAFE_HOURS,
     CONF_MAX_LEVEL,
     CONF_MIN_LEVEL,
     CONF_NIGHT_END,
@@ -45,6 +47,7 @@ from .const import (
     CONF_TABLET_NAME,
     CONF_TABLETS,
     DEFAULT_CRITICAL,
+    DEFAULT_FAILSAFE_HOURS,
     DEFAULT_MAX_LEVEL,
     DEFAULT_MIN_LEVEL,
     DEFAULT_NIGHT_END,
@@ -53,6 +56,9 @@ from .const import (
     DEFAULT_PROBE_INTERVAL,
     DEFAULT_STALE_HOURS,
     DOMAIN,
+    FAILSAFE_CYCLE_HOURS,
+    FAILSAFE_HOURS_MAX,
+    FAILSAFE_HOURS_MIN,
     GROUP_FAILSAFE,
     GROUP_OK,
     NIGHT_FRESH_HOURS,
@@ -69,7 +75,9 @@ from .const import (
     STATUS_DISABLED,
     STATUS_DISCHARGING,
     STATUS_FAILSAFE,
+    STATUS_FAILSAFE_PAUSE,
     STATUS_FORCED,
+    STORAGE_VERSION,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,6 +86,10 @@ _LOGGER = logging.getLogger(__name__)
 # passa ogni ora, perche' e' li' che un livello vecchio costa (la presa non si
 # stacca mai sopra la soglia di stop).
 _IN_CARICA = (STATUS_CHARGING, STATUS_CRITICAL, STATUS_FORCED)
+# Senza un dato attendibile: nelle ore di carica del giro, o in pausa.
+_FAILSAFE = (STATUS_FAILSAFE, STATUS_FAILSAFE_PAUSE)
+# In hass.data: quando e' finito l'avvio di HA (vedi ChargeController.__init__).
+_FINE_AVVIO_HA = f"{DOMAIN}_fine_avvio_ha"
 
 
 @dataclass
@@ -115,6 +127,9 @@ class Tablet:
     probe_answered: bool | None = None
     # Per scrivere nel registro una volta sola che la sonda non si puo' mandare.
     probe_unavailable: bool = False
+    # Inizio del fail-safe in corso (None = nessun fail-safe): da qui si
+    # contano le ore di carica e le pause. Salvato su disco.
+    failsafe_since: datetime | None = None
 
 
 def _livello(valore: Any) -> float | None:
@@ -143,6 +158,11 @@ def _orario(valore: Any, ripiego: str) -> time:
         return valore
     letto = dt_util.parse_time(str(valore)) if valore is not None else None
     return letto if letto is not None else dt_util.parse_time(ripiego)
+
+
+def _ore(numero: int) -> str:
+    """«un'ora» o «N ore», per i testi delle notifiche."""
+    return "un'ora" if numero == 1 else f"{numero} ore"
 
 
 def durata_notte(inizio: Any, fine: Any) -> timedelta:
@@ -179,6 +199,18 @@ class ChargeController:
         ]
         self.critical: float = float(cfg.get(CONF_CRITICAL, DEFAULT_CRITICAL))
         self.stale_hours: int = int(cfg.get(CONF_STALE_HOURS, DEFAULT_STALE_HOURS))
+        # Ore di carica del fail-safe ogni FAILSAFE_CYCLE_HOURS. Anche sulle voci
+        # create prima che esistesse: il fail-safe illimitato era il difetto.
+        try:
+            ore = int(cfg.get(CONF_FAILSAFE_HOURS, DEFAULT_FAILSAFE_HOURS))
+        except (TypeError, ValueError):
+            ore = DEFAULT_FAILSAFE_HOURS
+        self.failsafe_hours: int = max(FAILSAFE_HOURS_MIN, min(FAILSAFE_HOURS_MAX, ore))
+        self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        # Un inizio di fail-safe cambiato e non ancora affidato a una scrittura;
+        # e se ne e' cambiato almeno uno da quando il controller esiste.
+        self._store_sporco = False
+        self._store_toccato = False
 
         # Sonda: accesa anche sulle voci create prima che esistesse.
         self.probe: bool = bool(cfg.get(CONF_PROBE, DEFAULT_PROBE))
@@ -204,10 +236,12 @@ class ChargeController:
         # Vero dopo lo scarico: una riconciliazione rimasta a meta' su un await
         # non deve piu' mandare comandi, sonde o programmare attese.
         self._chiuso = False
-        # Se la voce parte durante l'avvio di HA: quando l'avvio e' finito. Fino
-        # ad allora HA rimette i valori salvati con l'istante dell'avvio, non
-        # con quello in cui il tablet li ha mandati: la loro eta' vera non si
-        # conosce. Dopo una ricarica della voce, con HA gia' avviato, resta None.
+        # Quando e' finito l'avvio di HA. Fino ad allora HA rimette i valori
+        # salvati con l'istante dell'avvio, non con quello in cui il tablet li ha
+        # mandati: la loro eta' vera non si conosce. Lo segna il controller che
+        # parte durante l'avvio; quello di una ricarica della voce lo ritrova in
+        # hass.data, che vive quanto il processo di HA. None se la voce non c'era
+        # all'avvio.
         self._in_avvio_ha = False
         self._fine_avvio_ha: datetime | None = None
 
@@ -215,6 +249,7 @@ class ChargeController:
     # Ciclo di vita
     # -------------------------------------------------------------------------
     async def async_setup(self) -> None:
+        await self._async_carica_failsafe()
         for tablet in self.tablets:
             tablet.tracker_entity = self._trova_tracker(tablet)
 
@@ -247,6 +282,11 @@ class ChargeController:
         # subito solo a HA avviato del tutto (is_running e' vero anche durante
         # l'avvio), e il suo annullamento vale anche a evento gia' scattato.
         self._in_avvio_ha = self.hass.state is not CoreState.running
+        if not self._in_avvio_ha:
+            # Ricarica della voce dopo un riavvio: i valori rimessi all'avvio, mai
+            # aggiornati da allora, restano valori rimessi anche per il controller
+            # nuovo. Senza, un fail-safe in corso finirebbe senza un dato vero.
+            self._fine_avvio_ha = self.hass.data.get(_FINE_AVVIO_HA)
         self._unsubs.append(async_at_started(self.hass, self._async_on_started))
 
     async def async_shutdown(self) -> None:
@@ -262,10 +302,74 @@ class ChargeController:
             if tablet.probe_sent is not None:
                 tablet.probe_sent = None
                 await self._async_togli_sonda(tablet)
+        # Il controller nuovo (ricarica della voce) legge subito il file: una
+        # scrittura ancora in ritardo gli farebbe trovare quello di prima.
+        # async_save annulla quella in ritardo e scrive adesso.
+        if self._store_toccato:
+            self._store_sporco = False
+            try:
+                await self._store.async_save(self._dati_failsafe())
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("Inizio del fail-safe non salvato (%s)", err)
+
+    # -------------------------------------------------------------------------
+    # Inizio del fail-safe su disco
+    # -------------------------------------------------------------------------
+    async def _async_carica_failsafe(self) -> None:
+        try:
+            dati = await self._store.async_load()
+        except Exception as err:  # noqa: BLE001
+            # Un file illeggibile non deve fermare la carica: si riparte da zero,
+            # cioe' con le ore di carica intere.
+            _LOGGER.warning("Inizio del fail-safe non letto (%s): si riparte da zero", err)
+            return
+        salvati = dati.get("failsafe") if isinstance(dati, dict) else None
+        if not isinstance(salvati, dict):
+            salvati = {}
+        # Si abbina per sensore, non per id: gli id dei tablet vanno per
+        # posizione, e togliendone uno gli altri scalano. Un tablet nuovo al
+        # posto di un altro (sensore diverso) non eredita niente.
+        per_sensore: dict[str, datetime] = {}
+        for voce in salvati.values():
+            try:
+                per_sensore[voce["battery_entity"]] = datetime.fromisoformat(voce["since"])
+            except (KeyError, TypeError, ValueError):
+                continue
+        for tablet in self.tablets:
+            inizio = per_sensore.get(tablet.battery_entity)
+            if inizio is None or inizio.tzinfo is None:
+                continue
+            # Anche un inizio nel futuro (orologio tornato indietro): il fail-safe
+            # resta in corso, e _evaluate fa ripartire il conteggio da adesso.
+            tablet.failsafe_since = inizio
+        if salvati != self._dati_failsafe()["failsafe"]:
+            # Voci di tablet tolti, sostituiti o spostati: il file va riscritto, o
+            # un tablet aggiunto dopo le erediterebbe.
+            self._store_sporco = True
+            self._store_toccato = True
+
+    def _dati_failsafe(self) -> dict[str, Any]:
+        return {
+            "failsafe": {
+                t.id: {
+                    "since": t.failsafe_since.isoformat(),
+                    "battery_entity": t.battery_entity,
+                }
+                for t in self.tablets
+                if t.failsafe_since is not None
+            }
+        }
+
+    def _segna_failsafe(self, tablet: Tablet, inizio: datetime | None) -> None:
+        if tablet.failsafe_since != inizio:
+            tablet.failsafe_since = inizio
+            self._store_sporco = True
+            self._store_toccato = True
 
     async def _async_on_started(self, _hass: HomeAssistant) -> None:
         if self._in_avvio_ha:
             self._fine_avvio_ha = dt_util.utcnow()
+            self.hass.data[_FINE_AVVIO_HA] = self._fine_avvio_ha
         self._pronto = True
         await self.async_reconcile()
 
@@ -368,9 +472,16 @@ class ChargeController:
                 await self.async_reconcile()
 
     async def async_force_charge(self, tablet_id: str) -> None:
-        """Carica fino alla soglia di stop, poi torna al ciclo normale."""
+        """Carica fino alla soglia di stop, poi torna al ciclo normale.
+
+        In fail-safe il livello non si conosce e la soglia di stop non si vede:
+        il pulsante fa ripartire da adesso le ore di carica del fail-safe. Senza,
+        in pausa non farebbe niente.
+        """
         if (tablet := self.get_tablet(tablet_id)) is not None:
             tablet.force = True
+            if tablet.failsafe_since is not None:
+                self._segna_failsafe(tablet, dt_util.utcnow())
             await self.async_reconcile()
 
     # -------------------------------------------------------------------------
@@ -391,7 +502,7 @@ class ChargeController:
             # notifica resta sul tablet. Nuove non ne partono, perche' «non
             # gestito» non e' ne' fail-safe ne' in carica.
             await self._async_sonda(tablet, status)
-            if status == STATUS_FAILSAFE and tablet.probe_sent is not None:
+            if status in _FAILSAFE and tablet.probe_sent is not None:
                 # Senza un dato fresco si accenderebbe per sicurezza: prima si
                 # aspetta la risposta della sonda appena partita. Il caricatore
                 # resta com'e' per al massimo PROBE_WAIT secondi.
@@ -408,8 +519,14 @@ class ChargeController:
 
         if self._chiuso:
             # Scaricato durante il comando all'ultimo tablet: le notifiche ora
-            # sono del controller nuovo, che puo' averne gia' ritirata una.
+            # sono del controller nuovo, che puo' averne gia' ritirata una (e
+            # l'inizio del fail-safe l'ha gia' scritto async_shutdown).
             return
+        if self._store_sporco:
+            # Scrittura in ritardo, raccolta da HA: allo spegnimento la fa
+            # comunque, e alla ricarica della voce la forza async_shutdown.
+            self._store_sporco = False
+            self._store.async_delay_save(self._dati_failsafe, 1)
         self._sync_notifications()
         self.notify()
 
@@ -425,6 +542,9 @@ class ChargeController:
         tablet.stale = stale
 
         if not tablet.enabled:
+            # Non gestito: il fail-safe finisce, e se lo si riattiva senza dati
+            # le ore di carica ripartono intere.
+            self._segna_failsafe(tablet, None)
             return None, STATUS_DISABLED
 
         # Di notte un dato soltanto vecchio puo' voler dire che il tablet dorme
@@ -435,9 +555,22 @@ class ChargeController:
 
         # Fail-safe: senza un dato attendibile si carica. Il modo peggiore di
         # sbagliare e' lasciare il caricatore spento non sapendo a che punto e'
-        # la batteria: il tablet muore e il pannello a muro resta nero.
-        if level < 0 or (stale and not dorme):
-            return True, STATUS_FAILSAFE
+        # la batteria: il tablet muore e il pannello a muro resta nero. Ma non
+        # per sempre: al massimo failsafe_hours ore ogni FAILSAFE_CYCLE_HOURS
+        # (vedi _in_ore_di_carica).
+        if level < 0 or (stale and not dorme) or self._ripristinato_in_failsafe(tablet):
+            adesso = dt_util.utcnow()
+            if tablet.failsafe_since is None or tablet.failsafe_since > adesso:
+                # Inizio nel futuro: l'orologio e' tornato indietro. Si riparte da
+                # adesso, cosi' la carica resta comunque limitata.
+                self._segna_failsafe(tablet, adesso)
+            if self._in_ore_di_carica(tablet, adesso):
+                return True, STATUS_FAILSAFE
+            return False, STATUS_FAILSAFE_PAUSE
+
+        # Un dato attendibile: il fail-safe e' finito, e il prossimo riparte
+        # con le ore di carica intere.
+        self._segna_failsafe(tablet, None)
 
         if level <= self.critical:
             return True, STATUS_CRITICAL
@@ -460,6 +593,56 @@ class ChargeController:
         # di notte sopra la soglia di stop, con un dato vecchio.
         acceso = self.charger_is_on(tablet)
         return acceso, STATUS_CHARGING if acceso else STATUS_DISCHARGING
+
+    def _in_ore_di_carica(self, tablet: Tablet, adesso: datetime) -> bool:
+        """Dentro le ore di carica del giro in corso del fail-safe.
+
+        Il giro dura FAILSAFE_CYCLE_HOURS e comincia all'inizio del fail-safe:
+        le prime failsafe_hours ore il caricatore e' acceso, poi spento fino al
+        giro dopo. Con failsafe_hours uguale al giro, sempre acceso.
+        """
+        trascorso = adesso - (tablet.failsafe_since or adesso)
+        if trascorso < timedelta(0):
+            # Orologio tornato indietro fra due giri (lo legge un attributo del
+            # sensore): al prossimo giro _evaluate fa ripartire il conteggio.
+            return True
+        giro = timedelta(hours=FAILSAFE_CYCLE_HOURS)
+        return trascorso % giro < timedelta(hours=self.failsafe_hours)
+
+    def prossima_carica_failsafe(self, tablet: Tablet) -> datetime | None:
+        """Quando ricominciano le ore di carica, per un tablet in pausa.
+
+        Serve sia lo stato dichiarato sia il calcolo: durante l'attesa di una
+        sonda lo stato resta quello di prima. Con le ore di carica gia'
+        ricominciate (giro nuovo, «Carica ora») non c'e' ripresa da annunciare;
+        con le ore appena finite la presa e' ancora accesa, e non e' pausa.
+        """
+        adesso = dt_util.utcnow()
+        if (
+            tablet.status != STATUS_FAILSAFE_PAUSE
+            or tablet.failsafe_since is None
+            or self._in_ore_di_carica(tablet, adesso)
+        ):
+            return None
+        giro = timedelta(hours=FAILSAFE_CYCLE_HOURS)
+        giri = (adesso - tablet.failsafe_since) // giro
+        return tablet.failsafe_since + (giri + 1) * giro
+
+    def _ripristinato_in_failsafe(self, tablet: Tablet) -> bool:
+        """Un fail-safe in corso che un riavvio di HA farebbe sembrare finito.
+
+        Al riavvio HA rimette i valori salvati con l'istante dell'avvio: per le
+        ore del fail-safe sembrano freschi, e il tablet uscirebbe dal fail-safe
+        con il livello di prima, il caricatore com'era e il conteggio azzerato.
+        Ma un valore rimesso non e' un dato nuovo: se il fail-safe era in corso
+        (inizio salvato su disco), continua finche' il tablet non manda davvero.
+        """
+        return (
+            tablet.failsafe_since is not None
+            and self._fine_avvio_ha is not None
+            and tablet.last_report is not None
+            and tablet.last_report <= self._fine_avvio_ha
+        )
 
     def _letture(self, tablet: Tablet) -> list[tuple[float, datetime]]:
         """Le letture valide del livello: sensore batteria e risposta del tracker."""
@@ -564,7 +747,7 @@ class ChargeController:
             return False
         intervallo = timedelta(minutes=self.probe_interval)
         trascorso = tablet.last_probe is None or adesso - tablet.last_probe >= intervallo
-        if status == STATUS_FAILSAFE:
+        if status in _FAILSAFE:
             # Dato mancante o troppo vecchio: si chiede prima di accendere.
             # Dopo una sonda senza risposta si riprova solo all'intervallo, non a
             # raffica (il fail-safe intanto copre). Ma se dopo l'ultima sonda e'
@@ -757,29 +940,56 @@ class ChargeController:
         """Una notifica per tablet in fail-safe, ritirata quando rientra."""
         for tablet in self.tablets:
             notification_id = f"{DOMAIN}_{self.entry.entry_id}_{tablet.id}"
-            if tablet.status == STATUS_FAILSAFE:
-                sonda = (
-                    " Non ha risposto nemmeno alla notifica di controllo."
-                    if tablet.probe_answered is False
-                    else ""
-                )
+            if tablet.status in _FAILSAFE:
                 persistent_notification.async_create(
                     self.hass,
-                    f"{tablet.name} non riporta il livello di batteria da piu' "
-                    f"di {self.stale_hours} ore.{sonda} Il caricatore e' stato acceso "
-                    f"in via precauzionale: controlla che la companion app sia "
-                    f"attiva sul dispositivo.",
+                    self._testo_failsafe(tablet),
                     title="Carica tablet: fail-safe",
                     notification_id=notification_id,
                 )
             else:
                 persistent_notification.async_dismiss(self.hass, notification_id)
 
+    def _testo_failsafe(self, tablet: Tablet) -> str:
+        if tablet.level < 0:
+            perche = f"{tablet.name} non riporta un livello di batteria valido."
+        else:
+            perche = (
+                f"{tablet.name} non riporta il livello di batteria da piu' "
+                f"di {_ore(self.stale_hours)}."
+            )
+        if tablet.probe_answered is False:
+            perche += " Non ha risposto nemmeno alla notifica di controllo."
+        ripresa = self.prossima_carica_failsafe(tablet)
+        if ripresa is not None:
+            # Non «e' rimasto acceso N ore»: le ore passano anche con la presa
+            # irraggiungibile, o abbassate a fail-safe in corso.
+            locale = dt_util.as_local(ripresa)
+            altre = (
+                "un'altra ora"
+                if self.failsafe_hours == 1
+                else f"altre {self.failsafe_hours} ore"
+            )
+            azione = (
+                f" Le ore di carica di questo giro sono finite: il caricatore e' "
+                f"spento e si riaccende alle {locale.strftime('%H:%M')} del "
+                f"{locale.strftime('%d/%m')} per {altre}, se intanto non arriva un "
+                f"dato. Per riaccenderlo prima c'e' «Carica ora»."
+            )
+        elif self.failsafe_hours >= FAILSAFE_CYCLE_HOURS:
+            azione = " Il caricatore e' stato acceso in via precauzionale."
+        else:
+            azione = (
+                f" Il caricatore e' stato acceso in via precauzionale, al massimo "
+                f"per {_ore(self.failsafe_hours)} ogni {FAILSAFE_CYCLE_HOURS}."
+            )
+        return f"{perche}{azione} Controlla che la companion app sia attiva sul dispositivo."
+
     # -------------------------------------------------------------------------
     # Stato del gruppo
     # -------------------------------------------------------------------------
     @property
     def group_status(self) -> str:
-        if any(t.status == STATUS_FAILSAFE for t in self.tablets):
+        if any(t.status in _FAILSAFE for t in self.tablets):
             return GROUP_FAILSAFE
         return GROUP_OK

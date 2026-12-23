@@ -22,10 +22,14 @@
       },
       "sicurezza": {
         "title": "Protezioni",
-        "description": "Sotto la soglia critica si carica comunque. Se il sensore non riporta nulla per le ore indicate il caricatore viene acceso: senza un dato attendibile, lasciarlo spento significa arrivare a tablet scarico e schermo nero.",
+        "description": "Sotto la soglia critica si carica comunque. Se il sensore non riporta nulla per le ore senza dati indicate scatta il fail-safe e il caricatore viene acceso: senza un dato attendibile, lasciarlo spento significa arrivare a tablet scarico e schermo nero. Ma non per sempre: resta acceso al massimo per le ore di carica indicate, poi si spegne e si riaccende per altrettante ore ogni 24, finche' non arriva un dato.",
         "data": {
           "critical": "Soglia critica",
-          "stale_hours": "Ore senza dati prima del fail-safe"
+          "stale_hours": "Ore senza dati prima del fail-safe",
+          "failsafe_hours": "Ore di carica in fail-safe ogni 24 ore"
+        },
+        "data_description": {
+          "failsafe_hours": "Un iPad senza dati di solito dorme a schermo spento e consuma poco. Un tablet a schermo sempre acceso (per esempio Android in kiosk, o con l'app che ha perso il collegamento) consuma molto di piu': alza le ore. 24 = sempre acceso, come fino alla 1.1.2."
         }
       },
       "sonda": {
@@ -76,9 +80,14 @@
       },
       "sicurezza": {
         "title": "Protezioni",
+        "description": "Sotto la soglia critica si carica comunque. Se il sensore non riporta nulla per le ore senza dati indicate scatta il fail-safe e il caricatore viene acceso: senza un dato attendibile, lasciarlo spento significa arrivare a tablet scarico e schermo nero. Ma non per sempre: resta acceso al massimo per le ore di carica indicate, poi si spegne e si riaccende per altrettante ore ogni 24, finche' non arriva un dato.",
         "data": {
           "critical": "Soglia critica",
-          "stale_hours": "Ore senza dati prima del fail-safe"
+          "stale_hours": "Ore senza dati prima del fail-safe",
+          "failsafe_hours": "Ore di carica in fail-safe ogni 24 ore"
+        },
+        "data_description": {
+          "failsafe_hours": "Un iPad senza dati di solito dorme a schermo spento e consuma poco. Un tablet a schermo sempre acceso (per esempio Android in kiosk, o con l'app che ha perso il collegamento) consuma molto di piu': alza le ore. 24 = sempre acceso, come fino alla 1.1.2."
         }
       },
       "sonda": {
@@ -111,6 +120,7 @@
           "critical": "Carica d'emergenza",
           "forced": "Carica forzata",
           "failsafe": "Fail-safe",
+          "failsafe_pause": "Fail-safe, in pausa",
           "disabled": "Non gestito"
         }
       },

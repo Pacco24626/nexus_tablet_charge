@@ -20,6 +20,7 @@ from .const import (
     CONF_BATTERY_ENTITY,
     CONF_CHARGER_ENTITY,
     CONF_CRITICAL,
+    CONF_FAILSAFE_HOURS,
     CONF_MAX_LEVEL,
     CONF_MIN_LEVEL,
     CONF_NIGHT_END,
@@ -31,6 +32,7 @@ from .const import (
     CONF_TABLET_NAME,
     CONF_TABLETS,
     DEFAULT_CRITICAL,
+    DEFAULT_FAILSAFE_HOURS,
     DEFAULT_MAX_LEVEL,
     DEFAULT_MIN_LEVEL,
     DEFAULT_NIGHT_END,
@@ -39,6 +41,8 @@ from .const import (
     DEFAULT_PROBE_INTERVAL,
     DEFAULT_STALE_HOURS,
     DOMAIN,
+    FAILSAFE_HOURS_MAX,
+    FAILSAFE_HOURS_MIN,
     NIGHT_MAX_HOURS,
     PROBE_INTERVAL_MAX,
     PROBE_INTERVAL_MIN,
@@ -91,6 +95,15 @@ def _sicurezza_schema(defaults: dict[str, Any]) -> vol.Schema:
                 selector.NumberSelectorConfig(
                     min=1, max=24, step=1, unit_of_measurement="h",
                     mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_FAILSAFE_HOURS,
+                default=defaults.get(CONF_FAILSAFE_HOURS, DEFAULT_FAILSAFE_HOURS),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=FAILSAFE_HOURS_MIN, max=FAILSAFE_HOURS_MAX, step=1,
+                    unit_of_measurement="h", mode=selector.NumberSelectorMode.BOX,
                 )
             ),
         }
@@ -202,6 +215,7 @@ class NexusTabletChargeConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._data[CONF_CRITICAL] = float(user_input[CONF_CRITICAL])
             self._data[CONF_STALE_HOURS] = int(user_input[CONF_STALE_HOURS])
+            self._data[CONF_FAILSAFE_HOURS] = int(user_input[CONF_FAILSAFE_HOURS])
             return await self.async_step_sonda()
 
         return self.async_show_form(
@@ -294,6 +308,7 @@ class NexusTabletChargeOptionsFlow(OptionsFlow):
                 {
                     CONF_CRITICAL: float(user_input[CONF_CRITICAL]),
                     CONF_STALE_HOURS: int(user_input[CONF_STALE_HOURS]),
+                    CONF_FAILSAFE_HOURS: int(user_input[CONF_FAILSAFE_HOURS]),
                 }
             )
 

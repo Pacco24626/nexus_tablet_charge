@@ -42,7 +42,8 @@ collegato il caricabatterie.
 1. **Nome gruppo** — puoi creare più gruppi se gestisci impianti diversi.
 2. **Tablet** — nome, sensore batteria, uscita del caricatore, soglie. La spunta
    *"Aggiungi un altro tablet"* ricicla lo step: nessun limite al numero di tablet.
-3. **Protezioni** — soglia critica e ore di silenzio prima del fail-safe.
+3. **Protezioni** — soglia critica, ore di silenzio prima del fail-safe e ore di carica
+   in fail-safe ogni 24 ore (2 di default).
 4. **Sonda batteria** — accesa di default: minuti fra due sonde e fascia notturna.
 
 Tutto rimodificabile da **Configura** senza reinstallare.
@@ -57,7 +58,7 @@ Per ogni tablet:
 | `number.<tablet>_soglia_di_stop` | Sopra questo livello si spegne |
 | `switch.<tablet>_gestione_carica` | Spento, l'integrazione non tocca il caricatore |
 | `button.<tablet>_carica_ora` | Carica fino alla soglia di stop, poi torna al ciclo |
-| `sensor.<tablet>_stato` | `charging` / `discharging` / `critical` / `forced` / `failsafe` / `disabled` |
+| `sensor.<tablet>_stato` | `charging` / `discharging` / `critical` / `forced` / `failsafe` / `failsafe_pause` / `disabled` |
 
 Più, per il gruppo, `sensor.<gruppo>_stato`, che porta negli attributi la mappa
 completa usata dalla card.
@@ -72,12 +73,38 @@ debba cambiare davvero.
 **Soglia critica.** Sotto il livello critico si carica comunque, ignorando ogni
 altra condizione tranne la disabilitazione manuale.
 
+> **Su iPad il livello va a passi del 5 %.** Da iOS 17 il sistema dà alle app la
+> batteria arrotondata al 5 % più vicino (79 diventa 80), e la companion app manda
+> quello. Le soglie quindi scattano su multipli di 5: con 80 la presa si stacca
+> quando iOS dice 80, cioè con un livello vero fra circa 77,5 e 82,5. Una soglia non
+> multipla di 5 equivale al multiplo successivo nel verso del confronto.
+
 **Fail-safe sul sensore.** Se il sensore diventa non disponibile, o smette di
 riportare per più delle ore configurate, il caricatore **viene acceso** e arriva una
 notifica. È deliberato: il modo peggiore di sbagliare è lasciare il caricatore
 spento non sapendo a che punto è la batteria, perché il tablet si scarica, muore, e
 il pannello a muro resta nero finché qualcuno non se ne accorge. La notifica viene
 ritirata da sola quando il sensore torna a parlare.
+
+**Ma non per sempre** (dalla 1.2.0). In fail-safe il caricatore resta acceso al massimo per
+le ore di carica configurate (2 di default), poi si spegne e lo stato diventa
+`failsafe_pause`. Se il dato continua a mancare, si riaccende per altrettante ore ogni 24,
+contate dall'inizio del fail-safe. Un iPad senza dati di solito dorme a schermo spento e
+consuma poco: perde qualche punto al giorno, e due ore di carica al giorno lo coprono con
+margine, senza lasciare la presa accesa per giorni. Appena arriva un dato si torna alle
+soglie, e il prossimo fail-safe riparte con le ore intere. Il conteggio sopravvive al
+riavvio di Home Assistant e alla ricarica della voce; **Carica ora** lo fa ripartire da
+adesso. In pausa una presa accesa a mano viene rispenta entro 5 minuti: per caricare
+subito c'è **Carica ora**, per comandarla a mano si spegne la gestione. Negli attributi di
+`sensor.<tablet>_stato`, a fail-safe in corso, `failsafe_since` è l'inizio del conteggio
+delle ore di carica (lo sposta **Carica ora**) e, in pausa, `failsafe_next_charge` dice
+quando si riaccende. Con 24 ore il caricatore resta acceso, come nella 1.1.2.
+
+Attenzione ai tablet a **schermo sempre acceso**: un tablet Android in kiosk, che manda i
+sensori anche in background, o qualunque tablet acceso la cui app ha perso il collegamento
+con Home Assistant (rete, URL, accesso revocato) o ha il sensore di batteria spento. Lì un
+fail-safe non vuol dire tablet addormentato, e due ore di carica al giorno non bastano: la
+notifica di fail-safe va presa sul serio, o le ore alzate (24 = sempre acceso).
 
 Dalla 1.2.0, prima di accendere si chiede il dato al tablet con la
 [sonda batteria](#la-sonda-batteria): il fail-safe scatta solo se non risponde. Di notte,
@@ -160,7 +187,10 @@ riga nel registro, e resta il fail-safe, anche di notte.
 - Dopo un riavvio di Home Assistant i sensori ripristinati portano l'orario del riavvio e
   sembrano freschi: la prima sonda può arrivare fino a un intervallo più tardi, e il
   fail-safe, come nella 1.1.2, fino alle ore configurate. Per la regola della notte quei
-  valori non contano.
+  valori non contano, e nemmeno per un fail-safe già in corso al riavvio: quello continua,
+  con il suo conteggio, finché il tablet non manda un dato nuovo.
+- Servono anche lo schermo libero e le notifiche: con una custodia magnetica chiusa
+  l'iPad non accende lo schermo, e la sonda non ha risposta.
 
 ## Scheda dedicata
 

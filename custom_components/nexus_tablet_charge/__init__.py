@@ -16,9 +16,10 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from .const import CARD_FILE, CARD_URL_BASE, DOMAIN, PLATFORMS
+from .const import CARD_FILE, CARD_URL_BASE, DOMAIN, PLATFORMS, STORAGE_VERSION
 from .controller import ChargeController
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,6 +61,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         controller: ChargeController = hass.data[DOMAIN].pop(entry.entry_id)
         await controller.async_shutdown()
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Voce eliminata: via anche il file con l'inizio del fail-safe."""
+    try:
+        await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("File del fail-safe non rimosso: %s", err)
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

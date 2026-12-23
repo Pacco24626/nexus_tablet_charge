@@ -177,6 +177,57 @@ _modulo("homeassistant.helpers.entity_registry", async_get=lambda hass: _Registr
 sys.modules["homeassistant.helpers"].entity_registry = sys.modules[
     "homeassistant.helpers.entity_registry"]
 _modulo("homeassistant.helpers.start", async_at_started=_al_avvio)
+
+
+# Lo Store di HA: un disco finto condiviso fra i controller di una prova (sopravvive al
+# «riavvio»). Le scritture in ritardo restano in sospeso finche' non le si fa scadere con
+# scrivi_in_ritardo(), come fa HA dopo il ritardo o allo spegnimento.
+DISCO: dict[str, object] = {}
+IN_RITARDO: dict[str, object] = {}
+STORE_GUASTO: list[bool] = [False]
+
+
+class _Store:
+    def __init__(self, hass, versione, chiave) -> None:
+        self.chiave = chiave
+
+    async def async_load(self):
+        if STORE_GUASTO[0]:
+            raise OSError("file illeggibile")
+        import copy
+        return copy.deepcopy(DISCO.get(self.chiave))
+
+    async def async_save(self, dati) -> None:
+        IN_RITARDO.pop(self.chiave, None)
+        DISCO[self.chiave] = dati
+
+    def async_delay_save(self, funzione, ritardo=0) -> None:
+        IN_RITARDO[self.chiave] = funzione
+
+    async def async_remove(self) -> None:
+        IN_RITARDO.pop(self.chiave, None)
+        DISCO.pop(self.chiave, None)
+
+
+def scrivi_in_ritardo() -> None:
+    for chiave, funzione in list(IN_RITARDO.items()):
+        DISCO[chiave] = funzione()
+    IN_RITARDO.clear()
+
+
+_modulo("homeassistant.helpers.storage", Store=_Store)
+
+
+# Quel che serve a sensor.py (e a entity.py) per leggere gli attributi dei sensori.
+class _Entita:
+    hass = None
+
+
+_modulo("homeassistant.helpers.entity", Entity=_Entita)
+_modulo("homeassistant.helpers.device_registry", DeviceInfo=dict)
+_modulo("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
+_modulo("homeassistant.components.sensor", SensorEntity=object,
+        SensorDeviceClass=types.SimpleNamespace(ENUM="enum"))
 _modulo("homeassistant.helpers.event",
         async_call_later=_dopo,
         async_track_state_change_event=_ascolto("cambio"),
@@ -239,6 +290,7 @@ controller_mod = importlib.import_module("nexus_tablet_charge.controller")
 const = importlib.import_module("nexus_tablet_charge.const")
 ChargeController = controller_mod.ChargeController
 config_flow_mod = importlib.import_module("nexus_tablet_charge.config_flow")
+sensor_mod = importlib.import_module("nexus_tablet_charge.sensor")
 # __init__.py del componente, caricato a parte: il pacchetto finto qui sopra non lo esegue.
 _spec = importlib.util.spec_from_file_location("nexus_tablet_charge._avvio", CARTELLA / "__init__.py")
 init_mod = importlib.util.module_from_spec(_spec)
@@ -295,6 +347,9 @@ class Casa:
         # aspetta lo STARTED: le azioni in attesa sono in all_avvio.
         self.avviato = True
         self.all_avvio: list[dict] = []
+        # hass.data: vive quanto il processo di HA (un riavvio vero lo svuoterebbe;
+        # qui il controller nuovo di un riavvio lo riscrive allo STARTED).
+        self.data: dict = {}
 
     @property
     def state(self):
@@ -332,6 +387,9 @@ def prepara(*, livello="50", eta_min=0.0, presa="off", tracker=True, batteria_tr
     ATTESE.clear()
     NOTIFICHE_PERSISTENTI.clear()
     REGISTRO.clear()
+    DISCO.clear()
+    IN_RITARDO.clear()
+    STORE_GUASTO[0] = False
     casa = Casa()
     casa.states.tutti[SENSORE] = Stato(SENSORE, livello, {"unit_of_measurement": "%"},
                                         adesso() - timedelta(minutes=eta_min))
@@ -813,9 +871,10 @@ async def prove_notte() -> None:
     verifica("NOTTE in carica, dato di 7 ore alle 4: resta accesa, nessuna sonda",
              comandi(casa) == [] and t.status == "charging" and sonde(casa) == [] and t.stale,
              (comandi(casa), t.status, sonde(casa), t.stale))
-    # Gia' in fail-safe prima della notte: ci resta, con la sua notifica.
+    # Gia' in fail-safe prima della notte: ci resta, con la sua notifica. (24 ore di carica:
+    # senza limite, qui si prova la regola della notte.)
     a_ora_locale(21, 0)
-    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50, opzioni={"failsafe_hours": 24})
     t = await avvia(casa, ctl)
     await avanza(61)
     verifica("NOTTE fail-safe delle 21 (sonda senza risposta)", t.status == "failsafe" and
@@ -1174,9 +1233,9 @@ async def prove_ordine_init() -> None:
 
 async def prove_seconda_verifica() -> None:
     # Fail-safe della sera: se la presa si spegne di notte (comando vocale, blackout della
-    # sola presa, tasto) la si riaccende come di giorno.
+    # sola presa, tasto) la si riaccende come di giorno. (24 ore di carica: senza limite.)
     a_ora_locale(21, 0)
-    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50, opzioni={"failsafe_hours": 24})
     t = await avvia(casa, ctl)
     await avanza(61)
     verifica("NOTTE2 fail-safe alle 21:01 (sonda senza risposta)", comandi(casa) == ["turn_on"] and
@@ -1188,7 +1247,7 @@ async def prove_seconda_verifica() -> None:
              and t.status == "failsafe", (comandi(casa), t.status))
     # Accensione fallita (presa Wi-Fi offline un attimo): di notte si riprova.
     a_ora_locale(21, 0)
-    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50, opzioni={"failsafe_hours": 24})
     originale = casa.services.async_call
     falliti: list[str] = []
 
@@ -1266,8 +1325,9 @@ async def prove_seconda_verifica() -> None:
     verifica("NOTTE2 riabilitato alle 23:30 col dato delle 14: fail-safe", comandi(casa) == ["turn_on"]
              and t.status == "failsafe", (comandi(casa), t.status))
     # Risposta del tracker, poi sensore non disponibile: fail-safe subito, come nella 1.1.2.
+    # (24 ore di carica: senza limite, qui si prova la regola della notte.)
     a_ora_locale(19, 0)
-    casa, ctl = prepara(livello="85", eta_min=200, batteria_tracker=85)
+    casa, ctl = prepara(livello="85", eta_min=200, batteria_tracker=85, opzioni={"failsafe_hours": 24})
     t = await avvia(casa, ctl)
     await avanza(30)
     await riporta(casa, TRACKER, attributi={"source_type": "gps", "battery_level": 85})
@@ -1393,14 +1453,32 @@ async def prove_terza_verifica() -> None:
     await avanza(20)
     await avvio_completato(casa)
     t = ctl.tablets[0]
-    verifica("RIAVVIO alle 23: il valore ripristinato sembra fresco (80, si stacca come nella 1.1.2)",
-             comandi(casa) == ["turn_on", "turn_off"] and t.status == "discharging",
+    # Dalla 1.2.0 il fail-safe era in corso (inizio salvato alle 20:00): il valore rimesso non
+    # e' un dato nuovo, il fail-safe continua col suo conteggio. Alle 23 le 2 ore sono finite.
+    verifica("RIAVVIO alle 23: fail-safe in corso, valore ripristinato: continua, in pausa",
+             comandi(casa) == ["turn_on", "turn_off"] and t.status == "failsafe_pause",
              (comandi(casa), t.status))
     a_ora_locale(2, 5, giorno=23)
     await giro(ctl)
-    verifica("RIAVVIO ...alle 2:05 il valore ripristinato e' vecchio: fail-safe, non «dorme»",
-             comandi(casa) == ["turn_on", "turn_off", "turn_on"] and t.status == "failsafe",
+    verifica("RIAVVIO ...alle 2:05 sempre in pausa, non «dorme»",
+             comandi(casa) == ["turn_on", "turn_off"] and t.status == "failsafe_pause",
              (comandi(casa), t.status))
+    # Riavvio la sera senza un fail-safe in corso: il valore rimesso (istante delle 21:30)
+    # sembrerebbe arrivato poco prima della notte, ma non vale per la regola della notte.
+    a_ora_locale(21, 30)
+    casa, ctl = prepara(livello="60", eta_min=0, batteria_tracker=60)
+    casa.avviato = False
+    await ctl.async_setup()
+    await avanza(20)
+    await avvio_completato(casa)
+    t = ctl.tablets[0]
+    verifica("RIAVVIO 21:30 senza fail-safe in corso: soglie sul valore rimesso",
+             t.status == "discharging" and comandi(casa) == [] and t.failsafe_since is None,
+             (t.status, comandi(casa), t.failsafe_since))
+    a_ora_locale(1, 0, giorno=23)
+    await giro(ctl)
+    verifica("RIAVVIO ...all'1 il valore rimesso e' vecchio: fail-safe, non «dorme»",
+             comandi(casa) == ["turn_on"] and t.status == "failsafe", (comandi(casa), t.status))
     # Dopo il riavvio un invio vero del tablet torna a valere per la regola della notte.
     a_ora_locale(23, 0)
     casa, ctl = prepara(livello="60", eta_min=0, batteria_tracker=60)
@@ -1445,6 +1523,580 @@ async def prove_terza_verifica() -> None:
     verifica("ORE CORTE ...alle 22:30 resta il fail-safe", t.status == "failsafe", t.status)
 
 
+CHIAVE_DISCO = "nexus_tablet_charge.E1"
+
+
+def inizio_su_disco(tablet_id="tablet_1"):
+    return (((DISCO.get(CHIAVE_DISCO) or {}).get("failsafe") or {}).get(tablet_id) or {}).get("since")
+
+
+def su_disco(inizi: dict, sensori: dict | None = None) -> None:
+    """Scrive il file del fail-safe: {tablet_id: inizio}, sensore di default SENSORE."""
+    DISCO[CHIAVE_DISCO] = {"failsafe": {
+        tid: {"since": inizio, "battery_entity": (sensori or {}).get(tid, SENSORE)}
+        for tid, inizio in inizi.items()}}
+
+
+def iso_locale(ore: int, minuti: int = 0, giorno: int = 22) -> str:
+    return datetime(2026, 12, giorno, ore, minuti, tzinfo=LOCALE).astimezone(UTC).isoformat()
+
+
+async def prove_limite_failsafe() -> None:
+    # Il giro di base: 2 ore accesa dall'inizio del fail-safe, poi pausa fino al giorno dopo.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    scrivi_in_ritardo()
+    verifica("LIMITE fail-safe alle 11:01: acceso, inizio salvato alle 11:00",
+             comandi(casa) == ["turn_on"] and t.status == "failsafe" and inizio_su_disco() == iso_locale(11),
+             (comandi(casa), t.status, inizio_su_disco()))
+    verifica("LIMITE nessuna ripresa da annunciare finche' carica", ctl.prossima_carica_failsafe(t) is None,
+             ctl.prossima_carica_failsafe(t))
+    a_ora_locale(12, 30)
+    await giro(ctl)
+    await avanza(61)
+    verifica("LIMITE 12:31: ancora nelle ore di carica", comandi(casa) == ["turn_on"] and t.status == "failsafe",
+             (comandi(casa), t.status))
+    a_ora_locale(13, 1)
+    await giro(ctl)
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("LIMITE 13:01: spento, in pausa", comandi(casa) == ["turn_on", "turn_off"] and
+             t.status == "failsafe_pause" and ctl.group_status == "failsafe", (comandi(casa), t.status))
+    verifica("LIMITE notifica: ore finite, si riaccende alle 11:00 del 23/12 per altre 2 ore",
+             "Le ore di carica di questo giro sono finite" in testo
+             and "alle 11:00 del 23/12 per altre 2 ore" in testo and "rimasto acceso" not in testo, testo)
+    verifica("LIMITE prossima carica = inizio + 24 ore",
+             ctl.prossima_carica_failsafe(t) == datetime.fromisoformat(iso_locale(11, giorno=23)),
+             ctl.prossima_carica_failsafe(t))
+    a_ora_locale(20, 0)
+    await giro(ctl)
+    await avanza(61)
+    verifica("LIMITE 20:01: sempre in pausa (le sonde continuano)", comandi(casa) == ["turn_on", "turn_off"]
+             and t.status == "failsafe_pause", (comandi(casa), t.status))
+    a_ora_locale(11, 0, giorno=23)
+    await giro(ctl)
+    await avanza(61)
+    verifica("LIMITE giorno dopo 11:01: riacceso", comandi(casa) == ["turn_on", "turn_off", "turn_on"]
+             and t.status == "failsafe", (comandi(casa), t.status))
+    a_ora_locale(13, 1, giorno=23)
+    await giro(ctl)
+    await avanza(61)
+    verifica("LIMITE giorno dopo 13:02: di nuovo in pausa",
+             comandi(casa) == ["turn_on", "turn_off", "turn_on", "turn_off"] and t.status == "failsafe_pause",
+             (comandi(casa), t.status))
+    a_ora_locale(13, 30, giorno=23)
+    await riporta(casa, SENSORE, "45")
+    scrivi_in_ritardo()
+    verifica("LIMITE dato fresco: soglie, conteggio azzerato, notifica ritirata",
+             t.status == "discharging" and t.failsafe_since is None and inizio_su_disco() is None
+             and NOTIFICHE_PERSISTENTI == {} and casa.states.get(PRESA).state == "off",
+             (t.status, t.failsafe_since, inizio_su_disco(), NOTIFICHE_PERSISTENTI))
+    # Un fail-safe nuovo riparte con le ore intere.
+    a_ora_locale(17, 0, giorno=23)
+    await giro(ctl)
+    await avanza(61)
+    a_ora_locale(18, 50, giorno=23)
+    await giro(ctl)
+    await avanza(61)
+    verifica("LIMITE fail-safe nuovo alle 17:00: alle 18:51 ancora acceso",
+             t.status == "failsafe" and casa.states.get(PRESA).state == "on", (t.status, comandi(casa)))
+
+    # Ricarica della voce (HA avviato) a meta' delle ore di carica: il conteggio continua, anche
+    # con la scrittura su disco ancora in ritardo (la forza lo scarico).
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(12, 0)
+    await ctl.async_shutdown()
+    verifica("RICARICA lo scarico scrive l'inizio anche senza la scrittura in ritardo",
+             inizio_su_disco() == iso_locale(11), (inizio_su_disco(), DISCO))
+    ctl = ChargeController(casa, ctl.entry)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(13, 1)
+    await giro(ctl)
+    await avanza(61)  # la sonda delle 13:01 (l'ultima alle 12:00) tiene lo stato un minuto
+    verifica("RICARICA il conteggio riparte dalle 11, non dalle 12: in pausa alle 13:02",
+             comandi(casa) == ["turn_on", "turn_off"] and t.status == "failsafe_pause", (comandi(casa), t.status))
+
+    # Riavvio di HA nelle ore di carica: i valori rimessi sembrano freschi, ma il fail-safe era
+    # in corso e continua col suo conteggio, finche' il tablet non manda davvero.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(12, 0)
+    await ctl.async_shutdown()
+    casa.avviato = False
+    ctl = ChargeController(casa, ctl.entry)
+    await ctl.async_setup()
+    casa.states.tutti[SENSORE] = Stato(SENSORE, "50", {"unit_of_measurement": "%"})
+    await avanza(20)
+    await avvio_completato(casa)
+    t = ctl.tablets[0]
+    await avanza(61)
+    verifica("RIAVVIO2 valore rimesso: resta in fail-safe, acceso, una sonda",
+             t.status == "failsafe" and comandi(casa) == ["turn_on"] and len(sonde(casa)) == 2,
+             (t.status, comandi(casa), len(sonde(casa))))
+    a_ora_locale(13, 1)
+    await giro(ctl)
+    await avanza(61)
+    verifica("RIAVVIO2 ...alle 13:02 in pausa: le ore contano dalle 11",
+             comandi(casa) == ["turn_on", "turn_off"] and t.status == "failsafe_pause", (comandi(casa), t.status))
+    await riporta(casa, SENSORE, "50")
+    verifica("RIAVVIO2 ...invio vero (valore identico): fail-safe finito, soglie",
+             t.status == "discharging" and t.failsafe_since is None, (t.status, t.failsafe_since))
+    # Senza un fail-safe in corso il valore rimesso vale come prima (limite noto della 1.1.2).
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=0, presa="on")
+    casa.avviato = False
+    await ctl.async_setup()
+    await avanza(20)
+    await avvio_completato(casa)
+    t = ctl.tablets[0]
+    verifica("RIAVVIO2 nessun fail-safe in corso: soglie sul valore rimesso",
+             t.status == "charging" and comandi(casa) == [], (t.status, comandi(casa)))
+
+    # «Carica ora» in pausa: le ore di carica ripartono da adesso.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(14, 0)
+    await giro(ctl)
+    await avanza(61)
+    verifica("CARICA ORA prima: in pausa alle 14:01", t.status == "failsafe_pause", t.status)
+    await ctl.async_force_charge("tablet_1")
+    verifica("CARICA ORA in pausa: riacceso subito, conteggio dalle 14:01",
+             t.status == "failsafe" and casa.states.get(PRESA).state == "on"
+             and t.failsafe_since == adesso(), (t.status, casa.states.get(PRESA).state, t.failsafe_since))
+    a_ora_locale(15, 55)
+    await giro(ctl)
+    await avanza(61)
+    verifica("CARICA ORA ...alle 15:56 ancora acceso", t.status == "failsafe", t.status)
+    a_ora_locale(16, 5)
+    await giro(ctl)
+    verifica("CARICA ORA ...alle 16:05 in pausa", t.status == "failsafe_pause", t.status)
+    await riporta(casa, SENSORE, "60")
+    verifica("CARICA ORA ...poi un dato a 60: carica forzata fino alla soglia di stop",
+             t.status == "forced" and casa.states.get(PRESA).state == "on", (t.status, casa.states.get(PRESA).state))
+    # Fuori dal fail-safe il pulsante non tocca il conteggio.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=0)
+    t = await avvia(casa, ctl)
+    await ctl.async_force_charge("tablet_1")
+    verifica("CARICA ORA fuori dal fail-safe: nessun conteggio", t.failsafe_since is None and
+             t.status == "forced", (t.failsafe_since, t.status))
+
+    # Le ore configurabili: 24 = sempre acceso, 1 = un'ora; valori fuori scala riportati dentro.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50, opzioni={"failsafe_hours": 24})
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(17, 30, giorno=23)
+    await giro(ctl)
+    await avanza(61)
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("ORE 24: dopo 30 ore ancora acceso", t.status == "failsafe" and comandi(casa) == ["turn_on"],
+             (t.status, comandi(casa)))
+    verifica("ORE 24: la notifica non promette un limite", "al massimo" not in testo and
+             "acceso in via precauzionale." in testo, testo)
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50, opzioni={"failsafe_hours": 1})
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("ORE 1: la notifica dice «al massimo per un'ora ogni 24»", "al massimo per un'ora ogni 24" in testo,
+             testo)
+    a_ora_locale(12, 1)
+    await giro(ctl)
+    await avanza(61)  # la sonda delle 12:01 tiene lo stato un minuto
+    verifica("ORE 1: alle 12:02 in pausa", t.status == "failsafe_pause", t.status)
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("ORE 1 in pausa: «per un'altra ora»", "per un'altra ora" in testo and "altre 1" not in testo, testo)
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=61, batteria_tracker=50, opzioni={"stale_hours": 1})
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("ORE SENZA DATI 1: «da piu' di un'ora»", "da piu' di un'ora" in testo and "1 ore" not in testo,
+             testo)
+    for valore, atteso in (("abc", 2), (0, 1), (99, 24), ("3", 3), (None, 2)):
+        _casa, c = prepara(opzioni={"failsafe_hours": valore})
+        verifica(f"ORE opzione {valore!r} -> {atteso}", c.failsafe_hours == atteso, c.failsafe_hours)
+
+    # Il file su disco: guasto, inizio nel futuro, senza fuso, illeggibile, di un altro tablet.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    STORE_GUASTO[0] = True
+    REGISTRO_LOG.righe.clear()
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    verifica("DISCO guasto: si parte lo stesso, con una riga nel registro",
+             t.status == "failsafe" and any("non letto" in r for r in REGISTRO_LOG.righe),
+             (t.status, REGISTRO_LOG.righe))
+    for nome, salvato in (("nel futuro", (adesso() + timedelta(hours=1)).isoformat()),
+                          ("senza fuso", "2026-12-22T09:00:00"),
+                          ("illeggibile", "ieri"),
+                          ("numero", 12)):
+        a_ora_locale(11, 0)
+        casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+        su_disco({"tablet_1": salvato})
+        t = await avvia(casa, ctl)
+        verifica(f"DISCO inizio {nome}: si conta da adesso", t.failsafe_since == adesso(),
+                 t.failsafe_since)
+    for nome, contenuto in (("lista", ["x"]), ("voce stringa", {"failsafe": {"tablet_1": "x"}}),
+                            ("formato vecchio", {"failsafe_since": {"tablet_1": iso_locale(8)}}),
+                            ("senza sensore", {"failsafe": {"tablet_1": {"since": iso_locale(8)}}})):
+        a_ora_locale(11, 0)
+        casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+        DISCO[CHIAVE_DISCO] = contenuto
+        t = await avvia(casa, ctl)
+        verifica(f"DISCO {nome}: ignorato, si conta da adesso", t.failsafe_since == adesso(),
+                 t.failsafe_since)
+    # Inizio nel futuro con un valore rimesso dal riavvio: il fail-safe resta in corso.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=0, batteria_tracker=50)
+    su_disco({"tablet_1": iso_locale(11, 20)})
+    casa.avviato = False
+    await ctl.async_setup()
+    await avanza(20)
+    await avvio_completato(casa)
+    t = ctl.tablets[0]
+    await avanza(61)
+    verifica("DISCO inizio nel futuro + valore rimesso: fail-safe in corso, conteggio da adesso",
+             t.status == "failsafe" and t.failsafe_since is not None
+             and t.failsafe_since <= adesso() - timedelta(seconds=60), (t.status, t.failsafe_since))
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    su_disco({"tablet_99": iso_locale(8)}, {"tablet_99": "sensor.ipad_tolto_battery_level"})
+    t = await avvia(casa, ctl)
+    scrivi_in_ritardo()
+    verifica("DISCO inizio di un tablet che non c'e': ignorato, e tolto dal file",
+             t.failsafe_since == adesso() and inizio_su_disco("tablet_99") is None
+             and inizio_su_disco() == adesso().isoformat(), (t.failsafe_since, DISCO))
+    # Un tablet tolto prima di questo: lui scala da tablet_2 a tablet_1, il conteggio resta.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    su_disco({"tablet_1": iso_locale(8), "tablet_2": iso_locale(9)},
+             {"tablet_1": "sensor.ipad_tolto_battery_level", "tablet_2": SENSORE})
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    scrivi_in_ritardo()
+    verifica("DISCO tablet scalato di posizione: tiene il suo inizio (9:00), in pausa alle 11",
+             t.failsafe_since == datetime.fromisoformat(iso_locale(9)) and t.status == "failsafe_pause"
+             and inizio_su_disco() == iso_locale(9) and inizio_su_disco("tablet_2") is None,
+             (t.failsafe_since, t.status, DISCO))
+    # Al posto del tablet ce n'e' un altro (stesso id, sensore diverso): non eredita.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=0, batteria_tracker=50)
+    su_disco({"tablet_1": iso_locale(8)}, {"tablet_1": "sensor.ipad_vecchio_battery_level"})
+    t = await avvia(casa, ctl)
+    scrivi_in_ritardo()
+    verifica("DISCO stesso id, altro sensore: niente inizio ereditato, file ripulito",
+             t.failsafe_since is None and t.status == "discharging" and DISCO[CHIAVE_DISCO] == {"failsafe": {}},
+             (t.failsafe_since, t.status, DISCO))
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    su_disco({"tablet_1": iso_locale(8)})
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    verifica("DISCO inizio delle 8 letto: alle 11 le 2 ore sono finite, in pausa",
+             t.status == "failsafe_pause" and comandi(casa) == [], (t.status, comandi(casa)))
+    await init_mod.async_remove_entry(casa, ctl.entry)
+    verifica("DISCO voce eliminata: file tolto", CHIAVE_DISCO not in DISCO, DISCO)
+
+    # Gestione spenta durante il fail-safe: il conteggio finisce, riaccesa riparte intero.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(12, 0)
+    await ctl.async_set_enabled("tablet_1", False)
+    verifica("GESTIONE spenta: conteggio finito", t.failsafe_since is None and t.status == "disabled",
+             (t.failsafe_since, t.status))
+    a_ora_locale(13, 30)
+    await ctl.async_set_enabled("tablet_1", True)
+    await avanza(61)
+    a_ora_locale(15, 25)
+    await giro(ctl)
+    await avanza(61)
+    verifica("GESTIONE riaccesa alle 13:30: alle 15:26 ancora nelle ore di carica", t.status == "failsafe",
+             t.status)
+
+    # Sensore non disponibile: stesso limite, notifica giusta.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="unavailable", tracker=False)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("SENSORE SPENTO limite: notifica «livello non valido»", "livello di batteria valido" in testo, testo)
+    a_ora_locale(13, 1)
+    await giro(ctl)
+    await avanza(61)
+    verifica("SENSORE SPENTO limite: alle 13:02 in pausa", t.status == "failsafe_pause" and
+             casa.states.get(PRESA).state == "off", (t.status, casa.states.get(PRESA).state))
+
+    # Di notte (nessuna sonda) il giro continua: inizio alle 23:30, pausa all'1:31.
+    a_ora_locale(23, 30)
+    casa, ctl = prepara(livello="unavailable", tracker=False)
+    t = await avvia(casa, ctl)
+    verifica("NOTTE limite: acceso subito alle 23:30", t.status == "failsafe" and comandi(casa) == ["turn_on"],
+             (t.status, comandi(casa)))
+    a_ora_locale(1, 31, giorno=23)
+    await giro(ctl)
+    verifica("NOTTE limite: all'1:31 in pausa", t.status == "failsafe_pause" and
+             comandi(casa) == ["turn_on", "turn_off"], (t.status, comandi(casa)))
+
+    # In pausa, durante l'attesa di una sonda il caricatore resta spento; con la risposta si
+    # torna alle soglie.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="15", eta_min=200, batteria_tracker=15)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(13, 1)
+    await giro(ctl)
+    await avanza(61)
+    a_ora_locale(14, 10)
+    await giro(ctl)
+    verifica("PAUSA sonda in attesa: caricatore fermo", casa.states.get(PRESA).state == "off" and
+             t.probe_sent is not None, (casa.states.get(PRESA).state, t.probe_sent))
+    await avanza(5)
+    await riporta(casa, SENSORE, "10")
+    verifica("PAUSA ...risposta 10%: critico, acceso", t.status == "critical" and
+             casa.states.get(PRESA).state == "on" and t.failsafe_since is None,
+             (t.status, casa.states.get(PRESA).state, t.failsafe_since))
+
+    # Il flusso: il campo nuovo c'e', col suo valore proposto, e si salva come intero.
+    verifica("FLUSSO protezioni: campo ore di carica, 2 proposte",
+             ("failsafe_hours", 2) in config_flow_mod._sicurezza_schema({}),
+             list(config_flow_mod._sicurezza_schema({})))
+    flusso = config_flow_mod.NexusTabletChargeConfigFlow()
+    flusso._data = {"name": "Tablet"}
+    await flusso.async_step_sicurezza({"critical": 15, "stale_hours": 3, "failsafe_hours": 4.0})
+    verifica("FLUSSO configurazione: ore salvate come intero", flusso._data.get("failsafe_hours") == 4
+             and isinstance(flusso._data.get("failsafe_hours"), int), flusso._data)
+    opzioni = config_flow_mod.NexusTabletChargeOptionsFlow()
+    opzioni.config_entry = types.SimpleNamespace(data={"name": "Tablet", "tablets": []},
+                                                 options={"failsafe_hours": 6})
+    verifica("FLUSSO opzioni: propone il valore salvato",
+             ("failsafe_hours", 6) in config_flow_mod._sicurezza_schema(opzioni._current),
+             list(config_flow_mod._sicurezza_schema(opzioni._current)))
+    esito = await opzioni.async_step_sicurezza({"critical": 15, "stale_hours": 3, "failsafe_hours": 5})
+    verifica("FLUSSO opzioni: ore salvate", esito["type"] == "create_entry" and
+             esito["data"]["failsafe_hours"] == 5, esito)
+
+
+async def prove_revisione_limite() -> None:
+    presa = lambda casa, eid=PRESA: casa.states.get(eid).state  # noqa: E731
+
+    # Riavvio di HA in pausa, poi ricarica della voce: il valore rimesso (18, sotto la soglia
+    # di ricarica) resta un valore rimesso anche per il controller nuovo.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(14, 0)
+    await giro(ctl)
+    await avanza(61)
+    a_ora_locale(15, 0)
+    await ctl.async_shutdown()
+    casa.avviato = False
+    ctl = ChargeController(casa, ctl.entry)
+    await ctl.async_setup()
+    casa.states.tutti[SENSORE] = Stato(SENSORE, "18", {"unit_of_measurement": "%"})
+    await avanza(20)
+    await avvio_completato(casa)
+    await avanza(61)
+    t = ctl.tablets[0]
+    verifica("RIAVVIO+RICARICA 15:01 dopo il riavvio: in pausa, presa spenta",
+             t.status == "failsafe_pause" and presa(casa) == "off", (t.status, presa(casa)))
+    a_ora_locale(15, 30)
+    await ctl.async_shutdown()
+    ctl = ChargeController(casa, ctl.entry)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    scrivi_in_ritardo()
+    verifica("RIAVVIO+RICARICA ricarica alle 15:30: resta in pausa, presa spenta, inizio dalle 11",
+             t.status == "failsafe_pause" and presa(casa) == "off" and inizio_su_disco() == iso_locale(11),
+             (t.status, presa(casa), inizio_su_disco()))
+    await riporta(casa, SENSORE, "18")
+    verifica("RIAVVIO+RICARICA ...invio vero del tablet (18): soglie, presa accesa",
+             t.status == "charging" and presa(casa) == "on" and t.failsafe_since is None,
+             (t.status, presa(casa), t.failsafe_since))
+
+    # Orologio che torna indietro di due giorni a fail-safe in corso: la carica resta limitata.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="unavailable", tracker=False)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(11, 5, giorno=20)
+    await giro(ctl)
+    verifica("OROLOGIO indietro: il conteggio riparte da adesso, acceso",
+             t.failsafe_since == adesso() and t.status == "failsafe" and presa(casa) == "on",
+             (t.failsafe_since, t.status, presa(casa)))
+    a_ora_locale(13, 6, giorno=20)
+    await giro(ctl)
+    verifica("OROLOGIO ...due ore dopo: in pausa, non 50 ore accesa", t.status == "failsafe_pause"
+             and presa(casa) == "off", (t.status, presa(casa)))
+
+    # «Carica ora» in pausa con una sonda dovuta: per il minuto dell'attesa niente ripresa al
+    # giorno dopo, ne' nell'attributo ne' nella notifica.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(14, 0)
+    await giro(ctl)
+    await avanza(61)
+    a_ora_locale(15, 30)
+    await ctl.async_force_charge("tablet_1")
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("CARICA ORA con sonda in attesa: nessuna ripresa annunciata",
+             t.probe_sent is not None and ctl.prossima_carica_failsafe(t) is None and "si riaccende" not in testo,
+             (t.probe_sent, ctl.prossima_carica_failsafe(t), testo))
+    await avanza(61)
+    verifica("CARICA ORA ...finita l'attesa: acceso", t.status == "failsafe" and presa(casa) == "on",
+             (t.status, presa(casa)))
+    # Inizio di un giro nuovo con la sonda in attesa: lo stesso.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(13, 30)
+    await giro(ctl)
+    await avanza(61)
+    a_ora_locale(11, 0, giorno=23)
+    await giro(ctl)
+    verifica("GIRO NUOVO con sonda in attesa: non annuncia il 24/12",
+             t.probe_sent is not None and ctl.prossima_carica_failsafe(t) is None,
+             (t.probe_sent, ctl.prossima_carica_failsafe(t)))
+
+    # Ore di carica che finiscono con una sonda in partenza: la presa resta accesa il minuto
+    # dell'attesa, e la notifica non dice ancora «spento».
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(13, 0)
+    await giro(ctl)
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("FINE ORE con sonda in attesa: ancora acceso, nessuna ripresa, niente «spento»",
+             t.probe_sent is not None and t.status == "failsafe" and presa(casa) == "on"
+             and ctl.prossima_carica_failsafe(t) is None and "spento" not in testo,
+             (t.probe_sent, t.status, presa(casa), ctl.prossima_carica_failsafe(t), testo))
+    await avanza(61)
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("FINE ORE ...finita l'attesa: in pausa, ripresa annunciata",
+             t.status == "failsafe_pause" and presa(casa) == "off" and "si riaccende alle 11:00 del 23/12" in testo,
+             (t.status, presa(casa), testo))
+    # Riavvio di HA in pausa: dopo lo STARTED, nel minuto della sonda lo stato e' ancora quello
+    # di default; l'attributo della ripresa non lo contraddice.
+    a_ora_locale(14, 0)
+    await ctl.async_shutdown()
+    casa.avviato = False
+    ctl = ChargeController(casa, ctl.entry)
+    await ctl.async_setup()
+    casa.states.tutti[SENSORE] = Stato(SENSORE, "50", {"unit_of_measurement": "%"})
+    await avanza(20)
+    await avvio_completato(casa)
+    t = ctl.tablets[0]
+    s = sensor_mod.TabletStatusSensor(ctl, t)
+    verifica("RIAVVIO IN PAUSA durante la sonda: stato di default, nessuna ripresa esposta",
+             t.probe_sent is not None and s.native_value != "failsafe_pause"
+             and s.extra_state_attributes["failsafe_next_charge"] is None
+             and s.extra_state_attributes["failsafe_since"] is None,
+             (t.probe_sent, s.native_value, s.extra_state_attributes))
+    await avanza(61)
+    verifica("RIAVVIO IN PAUSA ...finita l'attesa: in pausa, ripresa alle 11 del 23/12",
+             s.native_value == "failsafe_pause"
+             and s.extra_state_attributes["failsafe_next_charge"] == iso_locale(11, giorno=23),
+             (s.native_value, s.extra_state_attributes))
+
+    # Ore cambiate a fail-safe in corso (ricarica della voce): valgono subito.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50, opzioni={"failsafe_hours": 24})
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    a_ora_locale(16, 0)
+    await ctl.async_shutdown()
+    ctl.entry.options = {"failsafe_hours": 2}
+    ctl = ChargeController(casa, ctl.entry)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    testo = next(iter(NOTIFICHE_PERSISTENTI.values()), "")
+    verifica("OPZIONI 24 -> 2 dopo 5 ore: in pausa, testo senza «rimasto acceso»",
+             t.status == "failsafe_pause" and presa(casa) == "off"
+             and "Le ore di carica di questo giro sono finite" in testo, (t.status, presa(casa), testo))
+    await ctl.async_shutdown()
+    ctl.entry.options = {"failsafe_hours": 24}
+    ctl = ChargeController(casa, ctl.entry)
+    t = await avvia(casa, ctl)
+    await avanza(61)
+    verifica("OPZIONI 2 -> 24 in pausa: riacceso", t.status == "failsafe" and presa(casa) == "on",
+             (t.status, presa(casa)))
+
+    # Due tablet nella stessa voce: due conteggi indipendenti, anche dopo la ricarica.
+    sensore2, presa2 = "sensor.ipad_cucina_battery_level", "switch.presa_ipad_cucina"
+    t1 = {"id": "tablet_1", "name": "iPad Ingresso", "battery_entity": SENSORE,
+          "charger_entity": PRESA, "min_level": 20.0, "max_level": 80.0}
+    t2 = {"id": "tablet_2", "name": "iPad Cucina", "battery_entity": sensore2,
+          "charger_entity": presa2, "min_level": 20.0, "max_level": 80.0}
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50, opzioni={"tablets": [t1, t2]})
+    casa.states.tutti[sensore2] = Stato(sensore2, "unavailable", {})
+    casa.states.tutti[presa2] = Stato(presa2, "off")
+    await avvia(casa, ctl)
+    await avanza(61)
+    scrivi_in_ritardo()
+    verifica("DUE TABLET: due inizi su disco", inizio_su_disco("tablet_1") is not None
+             and inizio_su_disco("tablet_2") == iso_locale(11), DISCO)
+    a_ora_locale(12, 0)
+    await riporta(casa, SENSORE, "60")
+    scrivi_in_ritardo()
+    verifica("DUE TABLET: il dato fresco del primo toglie solo il suo",
+             inizio_su_disco("tablet_1") is None and inizio_su_disco("tablet_2") == iso_locale(11), DISCO)
+    await ctl.async_shutdown()
+    ctl = ChargeController(casa, ctl.entry)
+    await avvia(casa, ctl)
+    a_ora_locale(13, 1)
+    await giro(ctl)
+    primo, secondo = ctl.tablets
+    verifica("DUE TABLET: dopo la ricarica il secondo continua (pausa alle 13:01), il primo no",
+             secondo.status == "failsafe_pause" and presa(casa, presa2) == "off"
+             and primo.failsafe_since is None, (secondo.status, presa(casa, presa2), primo.failsafe_since))
+
+    # Gli attributi dei sensori.
+    a_ora_locale(11, 0)
+    casa, ctl = prepara(livello="50", eta_min=200, batteria_tracker=50)
+    t = await avvia(casa, ctl)
+    s = sensor_mod.TabletStatusSensor(ctl, t)
+    verifica("SENSORE durante la sonda: conteggio partito ma failsafe_since non esposto",
+             t.probe_sent is not None and t.failsafe_since is not None
+             and s.extra_state_attributes["failsafe_since"] is None, s.extra_state_attributes)
+    await avanza(61)
+    attributi = s.extra_state_attributes
+    verifica("SENSORE in fail-safe: inizio alle 11, nessuna ripresa",
+             attributi["failsafe_since"] == iso_locale(11) and attributi["failsafe_next_charge"] is None, attributi)
+    a_ora_locale(13, 1)
+    await giro(ctl)
+    await avanza(61)  # la sonda delle 13:01 tiene lo stato un minuto
+    attributi = s.extra_state_attributes
+    verifica("SENSORE in pausa: ripresa alle 11 del 23/12",
+             s.native_value == "failsafe_pause" and attributi["failsafe_next_charge"] == iso_locale(11, giorno=23),
+             (s.native_value, attributi))
+    g = sensor_mod.GroupStatusSensor(ctl)
+    g.hass = casa
+    verifica("SENSORE gruppo: fail-safe, 2 ore", g.native_value == "failsafe"
+             and g.extra_state_attributes["failsafe_hours"] == 2, (g.native_value, g.extra_state_attributes))
+    await riporta(casa, SENSORE, "50")
+    verifica("SENSORE dato fresco: attributi del fail-safe vuoti",
+             s.extra_state_attributes["failsafe_since"] is None
+             and s.extra_state_attributes["failsafe_next_charge"] is None, s.extra_state_attributes)
+
+
 async def principale() -> None:
     await prove_ordine_init()
     await prove_avvio_e_risposta()
@@ -1457,6 +2109,8 @@ async def principale() -> None:
     await prove_seconda_verifica()
     await prove_fascia()
     await prove_terza_verifica()
+    await prove_limite_failsafe()
+    await prove_revisione_limite()
     if ESITI["ko"]:
         print(f"SONDA: {len(ESITI['ko'])} CONTROLLI FALLITI su {ESITI['ok'] + len(ESITI['ko'])}")
         sys.exit(1)
